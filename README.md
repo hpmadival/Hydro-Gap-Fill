@@ -55,12 +55,6 @@ Use the example buttons on the first step. The `examples/` folder holds the same
 |`assets/common.js`|Shared helpers (file reading, statistics, charts, downloads)|
 |`assets/style.css`|Look and layout|
 
-## Publish on GitHub Pages
-
-1. Create a public repository named `hydro-gap-fill` and upload these files (keep the folders).
-2. Open **Settings → Pages**, choose **Deploy from a branch**, then `main` and `/ (root)`, and save.
-3. The site will be at `https://<your-user-name>.github.io/hydro-gap-fill/`.
-
 Opening `index.html` straight from your computer also works. Reading Excel files needs an internet connection, because the Excel reader loads from a CDN.
 
 ## How to cite
