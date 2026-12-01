@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "Hydro Gap Fill: a browser tool for quality checking and filling gaps in rainfall and streamflow records"
+authors:
+  - family-names: "Madival"
+    given-names: "Harshit Prakash"
+    affiliation: "National Institute of Technology Karnataka, Surathkal"
+version: "1.0.0"
+date-released: "2026-12-01"
+license: MIT
+repository-code: "https://github.com/hpmadival/hydro-gap-fill"
+url: "https://hpmadival.github.io/hydro-gap-fill/"
+keywords:
+  - hydrology
+  - rainfall
+  - streamflow
+  - quality control
+  - gap filling
+  - homogeneity
