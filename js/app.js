@@ -781,6 +781,7 @@
       catch (e) { console.error(e); msg.textContent = e.message; btn.disabled = false; }
     };
     if (p.fill) drawFill($('#f-out', root));
+    wireNext(root);
   }
   function drawFill(out) {
     const i = S.target, p = P(i), f = p.fill, D = S.D, sum = fillSummary(i), X = dates(), raw = D.st[i].raw;
