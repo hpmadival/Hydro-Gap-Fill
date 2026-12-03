@@ -5,7 +5,7 @@
   const C = ['#257de0', '#f47230', '#00b894', '#6a4ce2', '#ee7fac', '#008a17', '#f2a600', '#ec4647'];
   const OBS = '#257de0', FILLC = '#f47230', BAD = '#d92d20', GREY = '#9aa0a6';
   const MONTH = GF.MON;
-  const LAB_URL = 'https://hpmadival.github.io/streamflow-lab/';
+  const LAB_URL = 'https://hpmadival.github.io/Streamflow-Lab/';
   const HANDOFF_IN = 'hpm.handoff.toGapFill', HANDOFF_OUT = 'hpm.handoff.toStreamflowLab';
 
   const STEPS = [

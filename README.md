@@ -4,7 +4,7 @@
 
 Hydro Gap Fill is a free browser app that fills gaps in daily or monthly streamflow, rainfall and other station records. It does not ask you to guess which method is right. Instead, it hides real values in made-up gaps, fills them with up to 16 methods, and scores each one. Then it fills every real gap with the method that did best for gaps of that length.
 
-It is the gap-filling partner of [Streamflow Lab](https://hpmadival.github.io/streamflow-lab/). A record can be sent from Streamflow Lab, filled here, and sent back with one click.
+It is the gap-filling partner of [Streamflow Lab](https://hpmadival.github.io/Streamflow-Lab/). A record can be sent from Streamflow Lab, filled here, and sent back with one click.
 
 Everything runs in your browser. Your data is never uploaded.
 
@@ -62,7 +62,7 @@ Flow regressions are fitted in logs. Duan (1983) smearing corrects the back-tran
 
 To try it on your own computer, open a terminal in this folder, run `python -m http.server`, then open `http://localhost:8000`.
 
-For the one-click hand-over with Streamflow Lab, also update `js/app.js` in the `streamflow-lab` repository (from the separate Streamflow Lab update). The hand-over works because both apps are on `hpmadival.github.io`, so they share the browser's storage.
+For the one-click hand-over with Streamflow Lab, also update `js/app.js` in the `Streamflow-Lab` repository (from the separate Streamflow Lab update). The hand-over works because both apps are on `hpmadival.github.io`, so they share the browser's storage.
 
 ## Files
 
