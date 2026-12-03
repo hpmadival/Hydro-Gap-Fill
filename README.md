@@ -16,9 +16,24 @@ Everything runs in your browser. Your data is never uploaded.
    - Readings become daily values: averaged for flow, added up for rainfall.
    - A file holding both water level and discharge is split into separate series.
    - Wide files, IMD day-column files and Year/Month/Day columns also work, as CSV or Excel.
+   - India-WRIS Excel downloads with a metadata sheet and a data sheet are read as they are. The station name, latitude, longitude and catchment area come from the metadata sheet.
+   - When a file holds two data type codes for the same variable (for example QOB and QCO discharge), they become one series. On days with both readings:
+     - if they agree within 10%, they are averaged;
+     - if one is zero and the other is not, the non-zero value is kept;
+     - otherwise the day is left blank to be filled.
+   - The unit is read from the file.
    - A folded "How your file should look" box shows each layout and has templates to download.
    - Locations and catchment areas can be loaded from a file or typed in.
-2. **Check data quality.** Flags missing-value codes, values below or above limits, outliers for each month, repeated values (stuck gauge), flow spikes, and isolated heavy rain. You keep or remove each flagged value.
+2. **Check data quality.** The checks flag:
+   - missing-value codes
+   - values below or above limits
+   - outliers for each month
+   - repeated values (a stuck gauge)
+   - flow spikes
+   - isolated heavy rain
+   - for streamflow, a zero in a month when the river is almost never zero. In Indian records such zeros often mean "not observed", so they are removed by default.
+
+   You keep or remove each flagged value.
 3. **Find the gaps.** Counts the gaps and sorts them into short, medium, long and very long. Shows the month each missing value falls in.
 4. **Neighbour stations.** Ranks the other stations by correlation (in logs for flow). For upstream and downstream gauges it finds the travel time. It also checks consistency with a double mass curve, the Pettitt test and the SNHT.
 5. **Choose fill methods.** Tick the methods to compare. Methods that cannot run say why.

@@ -115,7 +115,6 @@
     const dayCols = low.map((h, i) => [h.match(/^(?:d|day ?)?([1-9]|[12]\d|3[01])$/), i]).filter(x => x[0]).map(x => [+x[0][1], x[1]]);
     const out = new Map(); const add = (s, k, v) => { if (!out.has(s)) out.set(s, []); out.get(s).push([k, v, v]); };
     // several readings for one day: keep the mean (flow, level) and the total (rainfall)
-    const addBoth = (s, k, vs) => { if (!out.has(s)) out.set(s, []); if (!vs.length) { out.get(s).push([k, NaN, NaN]); return; } const sum = vs.reduce((p, q) => p + q, 0); out.get(s).push([k, sum / vs.length, sum]); };
     void agg;
     let sti = fi(/^(station|gauge|site|stn) ?name$/); if (sti < 0) sti = fi(/^(station|gauge|site|stn)( ?(code|id|no\.?|number))?$|^id$|^name$/);
     const baseName = fileName.replace(/\.\w+$/, '');
@@ -150,42 +149,64 @@
       if (numShare > 0.9 && !others.length) { used.delete(sti); sti = -1; }
     }
     const skippedCols = [];
+    /* India-WRIS files name what was measured on each row ("Data Type Code" QOB, QCO, LEVEL…, and a description).
+       Codes for the same variable (two discharge methods) are combined into one series;
+       different variables (water level and discharge) become separate series. */
+    const typeRe = /^(data ?type( code| name)?|parameter( name| code)?|variable( name| code)?|type( code)?)$/;
+    const tci = low.findIndex((h, i) => !used.has(i) && typeRe.test(h));
+    const dci = low.findIndex((h, i) => !used.has(i) && /^(data ?type )?description$|^data ?type description$|^parameter description$/.test(h));
+    const variableOf = r => {
+      const text = ((dci >= 0 ? String(r[dci] ?? '') : '') + ' ' + (tci >= 0 ? String(r[tci] ?? '') : '')).toLowerCase();
+      if (/disch|flow|cumec|\bq[a-z]{0,3}\b/.test(text)) return 'Discharge';
+      if (/level|stage|gauge|\bwl\b|\bh[a-z]{0,2}\b/.test(text)) return 'Water level';
+      if (/rain|precip/.test(text)) return 'Rainfall';
+      return tci >= 0 ? String(r[tci] ?? '').trim() || 'Value' : 'Value';
+    };
+    const codeOf = r => tci >= 0 ? String(r[tci] ?? '').trim() : '';
+    const variables = new Set(); if (tci >= 0 || dci >= 0) for (const r of rows.slice(0, 20000)) if (ok(getKey(r))) variables.add(variableOf(r));
+    const splitVars = variables.size > 1;
+    const unitIdx = low.findIndex(h => /^unit(s)?$/.test(h));
+    const unit = unitIdx >= 0 ? (rows.find(r => String(r[unitIdx] ?? '').trim()) || [])[unitIdx] : '';
+    // gather readings: series -> day -> type code -> values
+    const acc = new Map();
+    const put = (name, k, code, v) => { const key = name + '\u0001' + k; if (!acc.has(key)) acc.set(key, [name, k, new Map(), 0]); const e = acc.get(key); e[3]++; if (!e[2].has(code)) e[2].set(code, []); if (ok(v)) e[2].get(code).push(v); };
+    let note;
     if (sti >= 0) {
       const cand = head.map((h, i) => i).filter(i => !used.has(i) && !skip.test(low[i]) && rows.slice(0, 300).some(r => ok(num(r[i]))));
       const vi = cand.find(i => /(value|discharge|flow|rain|precip|level|data|^q\b|cumec)/.test(low[i])) ?? cand[0];
       if (vi === undefined) throw Error('A station column was found, but no column of values.');
-      let tci = low.findIndex((h, i) => !used.has(i) && i !== vi && /^(data ?type( code| name)?|parameter( name)?|variable( name)?|type)$/.test(h));
-      if (tci >= 0 && new Set(rows.slice(0, 5000).map(r => String(r[tci]).trim())).size < 2) tci = -1;
-      const acc = new Map();
-      for (const r of rows) {
-        const k = getKey(r); if (!ok(k)) continue;
-        const s = (String(r[sti]).trim() || 'Station') + (tci >= 0 ? ` (${String(r[tci]).trim()})` : ''), v = num(r[vi]), key = s + '\u0001' + k;
-        if (!acc.has(key)) acc.set(key, [s, k, [], 0]); const e = acc.get(key); e[3]++; if (ok(v)) e[2].push(v);
-      }
-      let multi = 0;
-      for (const [, [s, k, vs, c]] of acc) { if (c > 1) multi++; addBoth(s, k, vs); }
-      let note = 'long layout (station, date, value)' + (tci >= 0 ? `, split by ${head[tci]}` : '');
-      if (multi) note += `; ${multi} ${step === 'day' ? (multi === 1 ? 'day' : 'days') : (multi === 1 ? 'month' : 'months')} had several readings, which are added up for rainfall and averaged for other data`;
-      return { out, step, note, skippedCols };
+      for (const r of rows) { const k = getKey(r); if (!ok(k)) continue; put((String(r[sti]).trim() || 'Station') + (splitVars ? ` – ${variableOf(r)}` : ''), k, codeOf(r), num(r[vi])); }
+      note = 'long layout (station, date, value)';
+    } else {
+      const cols = head.map((h, i) => i).filter(i => {
+        if (used.has(i) || i === tci || i === dci || i === unitIdx || /^(unnamed|index)/.test(low[i])) return false;
+        if (!rows.slice(0, 500).some(r => ok(num(r[i])))) return false;
+        if (/(lat|lon|elev|flag|remark|quality|hour|sr no|sl no|serial|s no)/.test(low[i])) { skippedCols.push(head[i]); return false; }
+        return true;
+      });
+      if (!cols.length) throw Error('No columns of numbers were found next to the dates.');
+      for (const r of rows) { const k = getKey(r); if (!ok(k)) continue; for (const i of cols) put((head[i] || 'Column ' + (i + 1)) + (splitVars ? ` – ${variableOf(r)}` : ''), k, codeOf(r), num(r[i])); }
+      note = cols.length > 1 ? 'wide layout (one column for each station)' : 'one date column and one value column';
     }
-    const cols = head.map((h, i) => i).filter(i => {
-      if (used.has(i) || /^(unnamed|index)/.test(low[i])) return false;
-      const numeric = rows.slice(0, 500).some(r => ok(num(r[i])));
-      if (!numeric) return false;
-      if (/(lat|lon|elev|flag|remark|quality|hour)/.test(low[i])) { skippedCols.push(head[i]); return false; }
-      return true;
-    });
-    if (!cols.length) throw Error('No columns of numbers were found next to the dates.');
-    const acc = new Map();
-    for (const r of rows) {
-      const k = getKey(r); if (!ok(k)) continue;
-      for (const i of cols) { const nm = head[i] || 'Column ' + (i + 1), key = nm + '\u0001' + k, v = num(r[i]); if (!acc.has(key)) acc.set(key, [nm, k, [], 0]); const e = acc.get(key); e[3]++; if (ok(v)) e[2].push(v); }
+    // one value (mean and total) for each day; two codes for the same variable are reconciled
+    let multi = 0, agreed = 0, zeroFixed = 0, conflict = 0;
+    const codesBy = new Map();
+    for (const [, [name, k, byCode, c]] of acc) {
+      if (c > 1) multi++;
+      const parts = [...byCode].filter(([, vs]) => vs.length).map(([code, vs]) => { if (!codesBy.has(name)) codesBy.set(name, new Set()); codesBy.get(name).add(code); const sum = vs.reduce((p, q) => p + q, 0); return { code, mean: sum / vs.length, sum }; });
+      if (!out.has(name)) out.set(name, []);
+      if (!parts.length) { out.get(name).push([k, NaN, NaN]); continue; }
+      if (parts.length === 1) { out.get(name).push([k, parts[0].mean, parts[0].sum]); continue; }
+      const means = parts.map(q => q.mean), mx = Math.max(...means.map(Math.abs)), mn = Math.min(...means.map(Math.abs));
+      if (mx === 0 || (mx - mn) <= 0.1 * mx) { agreed++; out.get(name).push([k, means.reduce((a, b) => a + b, 0) / means.length, parts.reduce((a, q) => a + q.sum, 0) / parts.length]); }
+      else { const nz = parts.filter(q => q.mean !== 0); if (nz.length === 1) { zeroFixed++; out.get(name).push([k, nz[0].mean, nz[0].sum]); } else { conflict++; out.get(name).push([k, NaN, NaN]); } }
     }
-    let multi = 0;
-    for (const [, [s, k, vs, c]] of acc) { if (c > 1) multi++; addBoth(s, k, vs); }
-    let note = cols.length > 1 ? 'wide layout (one column for each station)' : 'one date column and one value column';
-    if (multi) note += `; ${multi} ${step === 'day' ? (multi === 1 ? 'day appears' : 'days appear') : (multi === 1 ? 'month appears' : 'months appear')} more than once (added up for rainfall and averaged for other data`;
-    return { out, step, note, skippedCols };
+    const codes = new Set(); for (const set of codesBy.values()) if ([...set].filter(Boolean).length > 1) set.forEach(c => c && codes.add(c));
+    if (splitVars) note += `; split into ${[...variables].join(' and ')} using the ${head[dci >= 0 ? dci : tci]} column`;
+    if (codes.size > 1) note += `; ${codes.size} data type codes (${[...codes].join(', ')}) for the same variable were combined into one series` + (agreed + zeroFixed + conflict ? ` — on days with both, ${agreed} agreed and were averaged${zeroFixed ? `, ${zeroFixed} had a zero in one and a value in the other, and the value was kept` : ''}${conflict ? `, and ${conflict} disagreed and were left blank to be filled` : ''}` : '');
+    const extra = multi - agreed - zeroFixed - conflict;
+    if (extra > 0) note += `; ${extra} ${step === 'day' ? (extra === 1 ? 'day' : 'days') : (extra === 1 ? 'month' : 'months')} had several readings (added up for rainfall and averaged for other data)`;
+    return { out, step, note, skippedCols, unit: unit ? String(unit).trim() : '' };
   };
 
   /* Puts every station on one shared time axis. map: Map(name -> [[key, value]]) */
@@ -213,7 +234,7 @@
   GF.dateValue = (D, i) => D.step === 'day' ? GF.iso(D.k0 + i) : GF.label(D, i) + '-01';
 
   /* ================= quality checks ================= */
-  GF.FLAGS = ['OK', 'Missing', 'Missing code', 'Below lowest limit', 'Above highest limit', 'Outlier for the month', 'Repeated value', 'Spike', 'Isolated heavy rain'];
+  GF.FLAGS = ['OK', 'Missing', 'Missing code', 'Below lowest limit', 'Above highest limit', 'Outlier for the month', 'Repeated value', 'Spike', 'Isolated heavy rain', 'Zero when the river usually flows'];
   /* opt: { type, codes:[...], lo, hi, z, flat, spike, iso } → one Uint8Array of flags per station */
   GF.qualityCheck = (D, opt) => {
     const n = D.n, typ = opt.type, daily = D.step === 'day', lo = ok(opt.lo) ? opt.lo : -Infinity, hi = ok(opt.hi) ? opt.hi : Infinity, codes = opt.codes || [];
@@ -239,6 +260,11 @@
         if (e - t + 1 >= opt.flat) for (let k = t; k <= e; k++) f[k] = 6;
         t = e + 1;
       }
+      /* a zero in a calendar month when this river is almost never at zero is usually "not observed", not a dry river */
+      if (typ === 'flow' && opt.zeroShare > 0) for (let m = 1; m <= 12; m++) {
+        let nz = 0, nv = 0; for (let t = 0; t < n; t++) if (D.month[t] === m && f[t] === 0) { nv++; if (x[t] === 0) nz++; }
+        if (nv >= (daily ? 60 : 5) && nz > 0 && nz / nv <= opt.zeroShare / 100) for (let t = 0; t < n; t++) if (D.month[t] === m && f[t] === 0 && x[t] === 0) f[t] = 9;
+      }
       if (typ === 'flow' && daily && opt.spike > 1) for (let t = 1; t < n - 1; t++) {
         if (f[t] !== 0 || f[t - 1] !== 0 || f[t + 1] !== 0) continue;
         const nb = Math.max(x[t - 1], x[t + 1]); if (nb > 0 && x[t] > opt.spike * nb) f[t] = 7;
@@ -257,7 +283,7 @@
   GF.isRemoved = (f, key, dec, removeAll) => {
     if (f === 0) return false; if (f <= 3) return true;
     const d = dec && dec.get(key); if (d) return d === 'remove';
-    return f === 4 ? true : !!removeAll;
+    return f === 4 || f === 9 ? true : !!removeAll;
   };
 
   /* ================= gaps ================= */

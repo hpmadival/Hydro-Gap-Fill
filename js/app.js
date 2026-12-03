@@ -20,7 +20,7 @@
   ];
 
   const DEF = {
-    flow: { unit: 'm³/s', lo: 0, hi: { day: '', month: '' }, z: 6, flat: { day: 7, month: 3 }, spike: 10, iso: 0, rMin: 0.6, maxGap: { day: 60, month: 6 }, maxLag: 5 },
+    flow: { unit: 'm³/s', lo: 0, hi: { day: '', month: '' }, z: 6, flat: { day: 7, month: 3 }, spike: 10, iso: 0, zeroShare: 15, rMin: 0.6, maxGap: { day: 60, month: 6 }, maxLag: 5 },
     rain: { unit: 'mm', lo: 0, hi: { day: 600, month: 4000 }, z: 5, flat: { day: 3, month: 3 }, spike: 0, iso: 50, rMin: 0.4, maxGap: { day: 60, month: 6 }, maxLag: 0 },
     other: { unit: '', lo: '', hi: { day: '', month: '' }, z: 5, flat: { day: 5, month: 3 }, spike: 0, iso: 0, rMin: 0.6, maxGap: { day: 60, month: 6 }, maxLag: 0 }
   };
@@ -31,7 +31,7 @@
     type: 'flow', tstep: 'auto', dateOrder: 'dmy', codes: '-999, -9999, -99.9', unit: 'm³/s',
     files: [], map: null, mapStep: null, exclude: new Set(), coords: new Map(), source: '',
     D: null, F: null, dec: new Map(), clean: null,
-    qc: { lo: 0, hi: '', z: 6, flat: 7, spike: 10, iso: 0, removeAll: false },
+    qc: { lo: 0, hi: '', z: 6, flat: 7, spike: 10, iso: 0, zeroShare: 15, removeAll: false },
     target: 0,
     nbOpt: { rMin: 0.6, maxLag: 5, maxDonors: 5, useLag: true },
     methods: new Set(GF.METHODS.map(m => m.id)),
@@ -136,7 +136,7 @@
   function setType(t) {
     S.type = t; const d = DEF[t], st = S.mapStep || 'day';
     S.unit = d.unit;
-    Object.assign(S.qc, { lo: d.lo, hi: d.hi[st], z: d.z, flat: d.flat[st], spike: d.spike, iso: d.iso });
+    Object.assign(S.qc, { lo: d.lo, hi: d.hi[st], z: d.z, flat: d.flat[st], spike: d.spike, iso: d.iso, zeroShare: d.zeroShare || 0 });
     Object.assign(S.nbOpt, { rMin: d.rMin, maxLag: d.maxLag, useLag: t === 'flow' });
     S.fillOpt.maxGap = d.maxGap[st];
   }
@@ -175,7 +175,7 @@
   }
   const GENERIC = /^(value|data value|data|discharge|flow|q|level|water level|rainfall|rain|daily discharge|discharge \(.*\)|flow \(.*\)|q \(.*\)|value \(.*\)|.*cumec.*|.*m3\/s.*|.*m³\/s.*)$/i;
   async function readFile(file) {
-    const name = file.name, ext = (name.split('.').pop() || '').toLowerCase(), base = name.replace(/\.\w+$/, '');
+    const name = file.name, ext = (name.split('.').pop() || '').toLowerCase(), base = name.replace(/\.\w+$/, '').replace(/_+/g, ' ').trim();
     let tables = [], meta = {};
     if (['xlsx', 'xls', 'xlsm', 'ods'].includes(ext)) {
       if (!window.XLSX) throw Error('The Excel reader did not load. Check your internet connection, or save the sheet as CSV.');
@@ -205,6 +205,8 @@
       const label2 = tables.length > 1 && sheet ? `${base} (sheet “${sheet}”)` : label;
       addSeries(r.out, r.step, label2, r.note + (t.skipped ? `; ${t.skipped} title line${t.skipped > 1 ? 's' : ''} skipped` : '') + (r.skippedCols.length ? `; left out: ${r.skippedCols.join(', ')}` : '') + (failed.length ? `; sheet${failed.length > 1 ? 's' : ''} ${failed.map(f => '“' + f.sheet + '”').join(', ')} had no dates and ${failed.length > 1 ? 'were' : 'was'} read as station details` : ''));
       done.push(label);
+      // unit from the file (only for the first file, after the defaults for the kind of data are set)
+      if (r.unit && S.files.length === 1) { const u = r.unit.toLowerCase().replace(/\s/g, ''); S.unit = /^(m3\/s(ec)?|cumecs?|m³\/s|cms)$/.test(u) ? 'm³/s' : /^(ft3\/s|cusecs?|cfs)$/.test(u) ? 'cusec' : r.unit; }
       if (station && (ok(meta.lat) || ok(meta.area))) for (const st of r.out.keys()) { const e = S.coords.get(st) || {}; if (ok(meta.lat) && !ok(e.lat)) { e.lat = meta.lat; e.lon = meta.lon; } if (ok(meta.area) && meta.area > 0 && !ok(e.area)) e.area = meta.area; S.coords.set(st, e); }
     }
     if (!done.length) {
@@ -238,7 +240,7 @@
     for (const f of files) {
       try { await readFile(f); } catch (e) { toast(`Could not read ${f.name}: ${e.message}`, 7000); }
     }
-    if (!S.source) S.source = files.length === 1 ? files[0].name.replace(/\.\w+$/, '') : `${files.length} files`;
+    if (!S.source) S.source = files.length === 1 ? files[0].name.replace(/\.\w+$/, '').replace(/_+/g, ' ') : `${files.length} files`;
     go('load');
   }
   function clearAll() { Object.assign(S, { files: [], map: null, mapStep: null, exclude: new Set(), coords: new Map(), D: null, F: null, clean: null, dec: new Map(), per: {}, source: '', target: 0 }); }
@@ -351,7 +353,7 @@
   function codes() { return String(S.codes).split(/[,;\s]+/).filter(Boolean).map(Number).filter(ok); }
   function runQC() {
     const q = S.qc;
-    S.F = GF.qualityCheck(S.D, { type: S.type, codes: codes(), lo: q.lo === '' ? NaN : +q.lo, hi: q.hi === '' ? NaN : +q.hi, z: +q.z, flat: +q.flat, spike: S.type === 'flow' ? +q.spike : 0, iso: S.type === 'rain' ? +q.iso : 0 });
+    S.F = GF.qualityCheck(S.D, { type: S.type, codes: codes(), lo: q.lo === '' ? NaN : +q.lo, hi: q.hi === '' ? NaN : +q.hi, z: +q.z, flat: +q.flat, spike: S.type === 'flow' ? +q.spike : 0, iso: S.type === 'rain' ? +q.iso : 0, zeroShare: S.type === 'flow' ? +q.zeroShare : 0 });
     rebuildClean();
   }
   function rebuildClean() {
@@ -379,7 +381,7 @@
     return L;
   }
   function renderCheck(root) {
-    const D = S.D, q = S.qc, cols = [2, 3, 4, 5, 6, ...(S.type === 'flow' && daily() ? [7] : []), ...(S.type === 'rain' && daily() ? [8] : [])];
+    const D = S.D, q = S.qc, cols = [2, 3, 4, 5, 6, ...(S.type === 'flow' && daily() ? [7] : []), ...(S.type === 'rain' && daily() ? [8] : []), ...(S.type === 'flow' ? [9] : [])];
     let tot = 0, miss = 0, flagged = 0, rem = 0; const why = new Set();
     S.F.forEach((F, i) => { for (let t = 0; t < D.n; t++) { tot++; if (F[t] === 1) miss++; else if (F[t] >= 2) { flagged++; if (removed(i, t)) rem++; if (F[t] >= 4) why.add(F[t]); } } });
     const L = flaggedList(), per = 25, pages = Math.max(1, Math.ceil(L.length / per)); S.review.page = Math.min(S.review.page, pages - 1);
@@ -395,7 +397,7 @@
         <li><b>Below the lowest limit</b> (for example a negative flow or rainfall) is always removed. <b>Above the highest limit</b> is removed unless you choose to keep it.</li>
         <li><b>Outlier for the month:</b> a value far above the usual values for that calendar month. The test works in logs for flow and rain, and uses the median and the median absolute deviation, so the outliers themselves do not hide the problem. The number is how many “robust standard deviations” away a value must be.</li>
         <li><b>Repeated value:</b> the same non-zero value for many ${stepWord()} in a row. A stuck gauge or copied values often look like this.</li>
-        ${S.type === 'flow' ? '<li><b>Spike:</b> a single day many times higher than both days around it.</li>' : ''}
+        ${S.type === 'flow' ? '<li><b>Spike:</b> a single day many times higher than both days around it.</li><li><b>Zero when the river usually flows:</b> a zero in a calendar month in which this river reads zero only rarely (in no more than the share you set). In Indian records such zeros often mean “not observed”. They are removed by default; keep them if the river really dried up. Zeros in months when the river often dries are left alone.</li>' : ''}
         ${S.type === 'rain' ? '<li><b>Isolated heavy rain:</b> a heavy fall at one gauge while at least two other gauges were dry that day.</li>' : ''}
         <li>Some flagged values are real (a flash flood is a real spike). Look at the neighbours column before removing.</li></ul>`)}
       <div class="controls">
@@ -404,6 +406,7 @@
         <label class="field"><span>Outlier strictness</span><input type="number" id="q-z" step="0.5" min="0" value="${q.z}"><small>0 turns it off; higher flags fewer</small></label>
         <label class="field"><span>Repeated value: ${stepWord()} in a row</span><input type="number" id="q-flat" min="0" value="${q.flat}"></label>
         ${S.type === 'flow' && daily() ? `<label class="field"><span>Spike: times the days around it</span><input type="number" id="q-spike" min="0" step="any" value="${q.spike}"></label>` : ''}
+        ${S.type === 'flow' ? `<label class="field"><span>Zero is doubtful if a month is zero in at most (%)</span><input type="number" id="q-zero" min="0" max="100" value="${q.zeroShare}"><small>0 turns it off</small></label>` : ''}
         ${S.type === 'rain' && daily() ? `<label class="field"><span>Isolated heavy rain from (mm)</span><input type="number" id="q-iso" min="0" step="any" value="${q.iso}"></label>` : ''}
         <label class="field check"><input type="checkbox" id="q-all" ${q.removeAll ? 'checked' : ''}><span>Remove every flagged value</span></label>
         <button class="btn secondary" id="q-reset">Reset the rules</button>
@@ -435,7 +438,7 @@
       <p class="caption">How much data each station has in each year after the checks. White or pale cells are years with many gaps.</p>
       ${nextButton('check')}`;
     const num = (id, key) => { const e = $('#' + id, root); if (e) e.onchange = () => { S.qc[key] = e.value === '' ? '' : +e.value; runQC(); go('check'); }; };
-    num('q-lo', 'lo'); num('q-hi', 'hi'); num('q-z', 'z'); num('q-flat', 'flat'); num('q-spike', 'spike'); num('q-iso', 'iso');
+    num('q-lo', 'lo'); num('q-hi', 'hi'); num('q-z', 'z'); num('q-flat', 'flat'); num('q-spike', 'spike'); num('q-iso', 'iso'); num('q-zero', 'zeroShare');
     $('#q-all', root).onchange = e => { S.qc.removeAll = e.target.checked; S.dec.clear(); rebuildClean(); go('check'); };
     $('#q-reset', root).onclick = () => { const t = S.type; setType(t); S.qc.removeAll = false; S.dec.clear(); runQC(); go('check'); };
     $('#rv-st', root).onchange = e => { S.review.st = e.target.value; S.review.page = 0; go('check'); };
