@@ -140,7 +140,7 @@
     Object.assign(S.nbOpt, { rMin: d.rMin, maxLag: d.maxLag, useLag: t === 'flow' });
     S.fillOpt.maxGap = d.maxGap[st];
   }
-  const rainLike = n => /rain|precip|prcp|ppt|pcp/i.test(n);
+  const rainLike = n => /rain|precip|prcp|ppt|pcp/i.test(n) || /water ?level|gauge ?height|stage|^level|\blevel \(|\bwl\b|\bh \(m\)/i.test(n) && !/discharge|flow|cumec|m3\/s|m³\/s/i.test(n);
   function addSeries(map, step, label, note) {
     if (S.map && S.mapStep && step !== S.mapStep) throw Error('These files mix daily and monthly data. Load them separately.');
     if (!S.map) { S.map = new Map(); S.mapStep = step; }
@@ -167,11 +167,20 @@
     } else tables.push({ t: GF.parseCSV(await file.text()), label: name.replace(/\.\w+$/, '') });
     for (const { t, label } of tables) {
       const low = t.head.map(h => String(h).toLowerCase());
-      // a locations file?
-      if (low.some(h => /^lat/.test(h)) && low.some(h => /^(lon|lng|long)/.test(h)) && !low.some(h => /date|^year$/.test(h))) { readLocations(t); continue; }
+      // a locations file? Only if it has no date or time column and each station appears once.
+      // (India-WRIS data files also carry latitude and longitude on every row.)
+      if (isLocations(t)) { readLocations(t); continue; }
       const r = GF.readSeries(t, { agg: S.type === 'rain' ? 'sum' : 'mean', step: S.tstep, dateOrder: S.dateOrder, fileName: label });
       addSeries(r.out, r.step, label, r.note + (t.skipped ? `; ${t.skipped} title line${t.skipped > 1 ? 's' : ''} skipped` : '') + (r.skippedCols.length ? `; left out: ${r.skippedCols.join(', ')}` : ''));
     }
+  }
+  function isLocations(t) {
+    const low = t.head.map(h => String(h).toLowerCase().trim());
+    if (!low.some(h => /^lat/.test(h)) || !low.some(h => /^(lon|lng|long)/.test(h))) return false;
+    if (low.some(h => /date|time|^year$|^yr$|^period$|^month$/.test(h))) return false;
+    const si = Math.max(0, low.findIndex(h => /station|gauge|site|name|id/.test(h)));
+    const names = t.rows.map(r => String(r[si] ?? '').trim()).filter(Boolean);
+    return names.length > 0 && new Set(names).size >= 0.9 * names.length;
   }
   function readLocations(t) {
     const low = t.head.map(h => String(h).toLowerCase());
@@ -210,7 +219,7 @@
     if (!S.map) throw Error('Load a file first.');
     const m = new Map([...S.map].filter(([k]) => !S.exclude.has(k)));
     if (!m.size) throw Error('Tick at least one station.');
-    S.D = GF.build(m, S.mapStep);
+    S.D = GF.build(m, S.mapStep, S.type === 'rain');
     S.D.st.forEach(s => { s.info = S.coords.get(s.name) || {}; });
     S.target = Math.min(S.target, S.D.st.length - 1);
     S.dec = new Map(); S.per = {}; runQC();
@@ -261,7 +270,8 @@
         <label class="field"><span>Unit</span><input type="text" id="unit" value="${esc(S.unit)}" style="width:110px;min-width:0"></label>
         <label class="field"><span>Missing value codes</span><input type="text" id="codes" value="${esc(S.codes)}"></label>
       </div>
-      ${S.map ? about('How your file should look', sampleLayouts()) : `<h2>How your file should look</h2>${sampleLayouts()}`}
+      <div class="note good"><b>Works directly with India-WRIS and CWC downloads.</b> Load the CSV or Excel file just as you downloaded it: title lines, station codes, latitude and longitude columns, and hourly or several-times-a-day readings are all handled. Readings are turned into daily values (averaged, or added up for rainfall), and a file holding both water level and discharge is split into separate series. IMD day-column files work too.</div>
+      ${about('How your file should look (with templates to download)', sampleLayouts())}
       <div class="drop" id="drop"><b>${S.map ? 'Add more files' : 'Drop your files here, or click to choose'}</b><p>CSV, TXT, XLSX or XLS. You can choose several files at once. Files are read inside your browser and never uploaded.</p>
       <input type="file" id="file" accept=".csv,.txt,.tsv,.dat,.xlsx,.xls,.xlsm,.ods" multiple hidden></div>
       <div class="btn-row ex-row"><span class="caption" style="margin:0">Or try an example (made-up data with planted errors):</span>
@@ -269,7 +279,7 @@
     if (S.map) {
       html += `<h2>Stations found</h2>
         ${S.files.map(f => `<div class="note"><b>${esc(f.name)}</b>: ${f.stations.length} station${f.stations.length > 1 ? 's' : ''}, read as ${esc(f.note)}.</div>`).join('')}
-        ${S.type === 'flow' && [...S.map.keys()].some(rainLike) ? `<div class="note warn">Columns that look like rainfall were unticked, because this is a streamflow run. Tick them only if they are flow records.</div>` : ''}
+        ${S.type === 'flow' && [...S.map.keys()].some(rainLike) ? `<div class="note warn">Columns that look like rainfall or water level were unticked, because this is a streamflow run. Tick them only if they are flow records.</div>` : ''}
         <p class="caption">Untick anything that is not a ${typeWord()} station. ${S.mapStep === 'day' ? 'Daily' : 'Monthly'} data.</p>
         ${stationTable()}
         <div class="btn-row"><button class="btn" id="apply">Use this data →</button><button class="btn secondary" id="clear">Start again</button><span id="apply-msg" class="caption" style="margin:0"></span></div>`;
@@ -496,14 +506,14 @@
         <li><b>Shared years</b> are years in which both stations have data. Methods learn the relation between the two stations from these.</li>
         ${daily() ? '<li><b>Travel time:</b> water takes time to travel down a river. If shifting the neighbour by a day or two gives a better match, that shift is used. A positive number means the neighbour is upstream (it sees the flood first).</li>' : ''}
         <li><b>Distance</b> and <b>area ratio</b> appear when you gave locations and catchment areas in step 1.</li>
-        <li><b>Consistency:</b> if a gauge was moved or its rating curve changed, the ratio between it and its neighbours jumps. The Pettitt test looks for such a jump. A break does not stop the filling, but fill methods then learn a mix of two behaviours.</li></ul>`)}
+        <li><b>Consistency:</b> if a gauge was moved or its rating curve changed, the ratio between it and its neighbours jumps. The Pettitt test (Pettitt, 1979) and the standard normal homogeneity test, SNHT (Alexandersson, 1986), look for such a jump. “Likely break” means both tests agree at the 1% level. A break does not stop the filling, but fill methods then learn a mix of two behaviours.</li></ul>`)}
       ${D.st.length < 2 ? `<div class="note warn">Only one station is loaded, so only methods that use the station's own record can run. For better fills, go back to step 1 and add records from nearby stations.</div>` :
         table(['Use', 'Station', 'Correlation r', 'Shared years', ...(daily() && o.useLag ? ['Travel time (days)'] : []), 'Distance (km)', ...(S.type === 'flow' ? ['Area ratio'] : []), 'Note'],
           nb.map(d => [`<input type="checkbox" data-j="${d.j}" ${p.chosen.has(d.j) ? 'checked' : ''}>`, esc(d.name), fmt(d.r, 3), fmt(d.n / D.period, 1), ...(daily() && o.useLag ? [d.lag > 0 ? '+' + d.lag : d.lag] : []), ok(d.dist) ? fmt(d.dist, 1) : '–', ...(S.type === 'flow' ? [ok(d.areaRatio) ? fmt(d.areaRatio, 3) : '–'] : []),
             !d.enough ? 'Too little shared data' : d.r < o.rMin ? 'Weak match' : d.r >= 0.9 ? '<span class="tag best">Very good match</span>' : d.r >= 0.75 ? 'Good match' : 'Fair match']), { textCols: [1, daily() && o.useLag ? 7 + (S.type === 'flow' ? 1 : 0) : 6 + (S.type === 'flow' ? 1 : 0)] })}
       ${ds.length ? `<div class="grid2"><div><div class="plot" id="p-sc"></div><p class="caption">Each dot is one ${stepWord(1)} when both stations have data. A tight cloud means the neighbour is a good guide.</p></div>
         <div><div class="plot" id="p-dm"></div><p class="caption">Double mass curve: running totals of this station against the average of the ticked neighbours. A straight line means the station is consistent; a bend shows a change.</p></div></div>
-        ${cons && cons.P ? `<div class="note ${cons.verdict === 'No clear break' ? 'good' : 'warn'}"><b>Consistency (Pettitt test on the yearly ratio):</b> ${cons.verdict === 'No clear break' ? `no clear break (p = ${fmt(cons.P.p, 3)}).` : `${cons.verdict.toLowerCase()} around ${cons.breakYear} (p = ${fmt(cons.P.p, 3)}). Check the station history (gauge moved, new rating curve, new observer). If the break is real, consider filling the two parts separately.`}</div>` : cons ? `<div class="note">${esc(cons.note || '')}</div>` : ''}` : D.st.length > 1 ? '<div class="note warn">No neighbour is ticked, so only methods that use the station\'s own record can run.</div>' : ''}
+        ${cons && cons.P ? `<div class="note ${cons.verdict === 'No clear break' ? 'good' : 'warn'}"><b>Consistency (Pettitt and SNHT tests on the yearly ratio):</b> ${cons.verdict === 'No clear break' ? `no clear break (Pettitt p = ${fmt(cons.P.p, 3)}, SNHT p = ${cons.N ? fmt(cons.N.p, 3) : '–'}).` : `${cons.verdict.toLowerCase()} around ${cons.breakYear} (Pettitt p = ${fmt(cons.P.p, 3)}, SNHT p = ${cons.N ? fmt(cons.N.p, 3) : '–'}). Check the station history (gauge moved, new rating curve, new observer). If the break is real, consider filling the two parts separately.`}</div>` : cons ? `<div class="note">${esc(cons.note || '')}</div>` : ''}` : D.st.length > 1 ? '<div class="note warn">No neighbour is ticked, so only methods that use the station\'s own record can run.</div>' : ''}
       ${nextButton('nb')}`;
     wireTarget(root);
     const reset = () => { for (const k of Object.keys(S.per)) S.per[k] = {}; go('nb'); };
@@ -646,7 +656,8 @@
       <h2>Scores in detail</h2>
       <div class="controls"><label class="field"><span>Gap length</span><select id="t-cls">${done.map(c => `<option value="${c.cls}" ${c.cls === tv.cls ? 'selected' : ''}>${clsName(c.cls)} (${clsRange(c.cls)})</option>`).join('')}</select></label>
         <span class="caption" style="margin:0">${cur.set.gaps.length} made-up gaps, ${fmt(cur.test.hidden.length)} hidden values.</span></div>
-      ${table(['Rank', 'Method', 'Filled (%)', ...mk.map(k => GF.METRICS[k].name)], cur.order.map((id, r) => { const s = cur.test.res[id].score; return [r + 1, `${GF.methodName(id)}${r === 0 ? ' <span class="tag best">Best</span>' : ''}${id === 'ens' ? `<br><span class="caption">${cur.members.map(GF.methodName).join(', ')}</span>` : ''}`, fmt(s.cover, 0), ...mk.map(k => scoreCell(s, k))]; }), { textCols: [1] })}
+      ${table(['Rank', 'Method', 'Filled (%)', ...mk.map(k => GF.METRICS[k].name), 'Inside 90% range (%)'], cur.order.map((id, r) => { const s = cur.test.res[id].score; return [r + 1, `${GF.methodName(id)}${r === 0 ? ' <span class="tag best">Best</span>' : ''}${id === 'ens' ? `<br><span class="caption">${cur.members.map(GF.methodName).join(', ')}</span>` : ''}`, fmt(s.cover, 0), ...mk.map(k => scoreCell(s, k)), ok(s.inband) ? fmt(s.inband, 0) : '–']; }), { textCols: [1] })}
+      <p class="caption">Inside 90% range: the width of the range is learnt from half of the test gaps and checked on the other half. Close to 90 means the ranges in step 7 can be trusted; well below 90 means they are too narrow.</p>
       <div class="grid2"><div><div class="plot" id="p-obs" style="height:540px"></div><p class="caption">Hidden real values against the fill, for the top three methods. Points on the grey line are perfect fills.</p></div>
       <div><div class="controls" style="margin-bottom:6px"><label class="field"><span>Look at test gap</span><select id="t-gap">${cur.set.gaps.map(([s, e], k) => `<option value="${k}" ${k === tv.gap ? 'selected' : ''}>${k + 1}: ${GF.label(S.D, s)} (${e - s + 1} ${stepWord(e - s + 1)})</option>`).join('')}</select></label></div><div class="plot" id="p-gap" style="height:470px"></div><p class="caption">One made-up gap: the hidden real values (black) and what the top methods put there.</p></div></div>`;
     $('#t-cls', out).onchange = e => { tv.cls = +e.target.value; tv.gap = 0; drawTestResults(out); };
@@ -684,7 +695,8 @@
     if (o.mode === 'best' && !p.test) await runTest(i, progress);
     if (o.mode !== 'best' && !GF.applicable(GF.methodById(o.mode), info(i)).ok) throw Error(`${GF.methodName(o.mode)} cannot run for ${S.D.st[i].name}.`);
     const plan = p.plan || null;
-    p.fill = GF.fill(S.D, S.clean[i], donors(i), { type: S.type, maxGap: o.maxGap, extend: o.extend }, plan, o.mode);
+    p.fill = GF.fill(S.D, S.clean[i], donors(i), { type: S.type, maxGap: o.maxGap, extend: o.extend, allowed: methodsToRun(i) }, plan, o.mode);
+    p.fill.fallback = !plan || !plan.some(Boolean);
     p.fill.mode = o.mode; p.fill.maxGap = o.maxGap; p.fill.extend = o.extend;
     return p.fill;
   }
@@ -713,7 +725,7 @@
       ${about('Good practice', `<ul>
         <li>Keep the flag column. Anyone using the filled record should be able to see which values were measured and which were estimated.</li>
         <li>Long gaps filled from neighbours are estimates of a whole season. Use them for totals and averages with care, and not for checking a model at that time.</li>
-        <li>The 90% range says that, in the test, about 9 out of 10 real values fell inside a range this wide. It is wider for long gaps and for weak neighbours.</li>
+        <li>The 90% range says that, in the test, 9 out of 10 real values fell inside a range this wide (it is the 90th percentile of the test errors). It is wider for long gaps and for weak neighbours. Step 6 checks it on test gaps that were not used to set it.</li>
         <li>Single method instead of “best”: the range is only shown for methods that were tested in step 6.</li></ul>`)}
       <div id="f-out"></div>
       ${nextButton('fill')}`;
@@ -740,7 +752,7 @@
       return { g, main, mean: k ? s / k : NaN, width: kw ? w / kw : NaN, filled: k };
     });
     const gv = S.view.gap;
-    out.innerHTML = `<div class="cards">
+    out.innerHTML = `${f.fallback && f.mode === 'best' ? '<div class="note warn">The record is too short or too broken to place test gaps, so the methods could not be tested on it. Gaps were filled using a standard order of methods from the literature instead (neighbour regressions first, then the station\'s own pattern). Check the fills on the chart before you use them.</div>' : ''}<div class="cards">
         ${card('Values filled', fmt(sum.filled), sum.rem ? `${fmt(sum.rem)} of them were removed by the checks` : '')}
         ${card('Still missing', fmt(sum.left), sum.left ? (f.skippedLong ? `${fmt(f.skippedLong)} in gaps longer than ${f.maxGap} ${stepWord()}` : 'no method could fill these') : 'the record is complete', sum.left > 0)}
         ${card('Filled with', f.mode === 'best' ? 'Best from testing' : GF.methodName(f.mode), methodRows.slice(0, 3).map(([id, n]) => `${GF.methodName(id)}: ${fmt(n)}`).join('<br>'))}
@@ -801,6 +813,26 @@
     for (let t = Math.min(a, b); t <= Math.max(a, b); t++) { const used = f.used[t]; rows.push([d[t], r(f.out[t]), flagOf(i, t), used && used !== 'missing' ? GF.methodName(used) : '', r(f.lo[t]), r(f.hi[t]), r(D.st[i].raw[t])]); }
     return [head, ...rows];
   }
+  /* monthly and yearly sums (rain) or means (others), with how much was filled and the range from the 90% limits.
+     The range assumes every filled value is at its limit at once, so it is an upper bound on the uncertainty. */
+  function totalRows(i) {
+    const D = S.D, f = P(i).fill, sum = S.type === 'rain', u = S.unit ? ` (${S.unit})` : '', groups = new Map();
+    for (let t = 0; t < D.n; t++) {
+      const used = f.used[t]; if (!used && !ok(S.clean[i][t])) continue;
+      for (const key of [D.step === 'day' ? `${D.year[t]}-${String(D.month[t]).padStart(2, '0')}` : null, `${D.year[t]} (year)`]) {
+        if (!key) continue; if (!groups.has(key)) groups.set(key, { n: 0, filled: 0, v: 0, lo: 0, hi: 0, miss: 0, tot: 0 });
+        const g = groups.get(key); g.tot++;
+        if (!ok(f.out[t])) { g.miss++; continue; }
+        g.n++; g.v += f.out[t];
+        if (used && used !== 'missing') { g.filled++; g.lo += ok(f.lo[t]) ? f.lo[t] : f.out[t]; g.hi += ok(f.hi[t]) ? f.hi[t] : f.out[t]; } else { g.lo += f.out[t]; g.hi += f.out[t]; }
+      }
+    }
+    const out = [['Period', `${sum ? 'Total' : 'Mean'}${u}`, `If filled values at lower 90% limit${u}`, `If filled values at upper 90% limit${u}`, 'Filled (%)', 'Still missing (%)']];
+    const order = k => +k.slice(0, 4) * 100 + (k.includes('year') ? 99 : +k.slice(5, 7)), keys = [...groups.keys()].sort((a, b) => order(a) - order(b));
+    for (const k of keys) { const g = groups.get(k), div = sum ? 1 : Math.max(1, g.n); out.push([k, g.miss ? '' : round(g.v / div, 6), g.miss ? '' : round(g.lo / div, 6), g.miss ? '' : round(g.hi / div, 6), round(100 * g.filled / g.tot, 4), round(100 * g.miss / g.tot, 4)]); }
+    out.push([], [`Months or years with values still missing are left blank. The lower and upper columns assume every filled value sits at its limit at the same time, so the true uncertainty is smaller.`]);
+    return out;
+  }
   function methodsParagraph(i = S.target) {
     const D = S.D, p = P(i), f = p.fill, T = p.test, q = S.qc, sum = f ? fillSummary(i) : null, ds = donors(i);
     const unit = stepWord();
@@ -811,23 +843,24 @@
       const best = T.classes.filter(c => c.test).map(c => `${clsName(c.cls).toLowerCase()} (${clsRange(c.cls)}): ${GF.methodName(c.order[0])} (${GF.METRICS[T.metric].name} = ${fmt(c.test.res[c.order[0]].score[T.metric], GF.METRICS[T.metric].d)})`);
       parts.push(`${T.methods.length} gap-filling methods (${T.methods.map(GF.methodName).join(', ')}) were compared by cross-validation: in each gap-length class, ${S.testOpt.nPer} artificial gaps of random length were created where the record was complete, the hidden values were estimated by each method using only the remaining data, and the estimates were compared with the observed values. The average of the three best methods was also tested. Methods were ranked by the ${GF.METRICS[T.metric].long}. The best method was ${best.join('; ')}.`);
     }
-    if (f) parts.push(`Gaps were then filled ${f.mode === 'best' ? 'with the best method for their length class, falling back to the next-ranked method where the best one could not produce an estimate' : `with ${GF.methodName(f.mode)}`}${f.maxGap > 0 ? `; gaps longer than ${f.maxGap} ${unit} were left unfilled` : ''}. In total ${fmt(sum.filled)} ${unit} were filled${sum.left ? ` and ${fmt(sum.left)} remain missing` : ''}. A 90% uncertainty range was given for each filled value from the spread of the cross-validation errors${S.type === 'flow' ? ' (in log space)' : ''}. Filled values are flagged in the output. Gap filling was done with Hydro Gap Fill (Madival, 2026).`);
+    if (f) parts.push(`Gaps were then filled ${f.mode === 'best' ? 'with the best method for their length class, falling back to the next-ranked method where the best one could not produce an estimate' : `with ${GF.methodName(f.mode)}`}${f.maxGap > 0 ? `; gaps longer than ${f.maxGap} ${unit} were left unfilled` : ''}. In total ${fmt(sum.filled)} ${unit} were filled${sum.left ? ` and ${fmt(sum.left)} remain missing` : ''}. A 90% uncertainty range was given for each filled value from the 90th percentile of the absolute cross-validation errors${S.type === 'flow' ? ' (in log space)' : ''}${f.fallback && f.mode === 'best' ? '; because the record was too short to place test gaps, a standard order of methods was used instead of a tested ranking' : ''}. Filled values are flagged in the output. Gap filling was done with Hydro Gap Fill (Madival, 2026).`);
     return parts;
   }
   function renderDownload(root) {
     const i = S.target, p = P(i), canLab = S.type === 'flow' && daily();
-    const filledAll = S.D.st.every((s, j) => S.per[j] && S.per[j].fill);
+    const filledAll = S.D.st.every((s, j) => S.per[j] && S.per[j].fill), filledAny = S.D.st.some((s, j) => S.per[j] && S.per[j].fill);
     root.innerHTML = `<h1>Download results</h1>
       <p class="lead">Take the filled record with you. Every file keeps a flag for each value, so anyone can see which values were measured and which were filled.</p>
       <div class="controls">${targetPicker()}</div>
       ${!p.fill ? `<div class="note warn">${esc(tName())} has not been filled yet. <button class="btn secondary" id="d-fill" style="margin-left:8px">Fill it now with the best methods</button></div>` : ''}
       <div class="btn-row"><button class="btn" id="d-csv" ${p.fill ? '' : 'disabled'}>Download filled record (CSV)</button><span class="caption" style="margin:0">Date, filled value, flag, method, 90% range and the original value, for ${esc(tName())}.</span></div>
       <div class="btn-row"><button class="btn secondary" id="d-xl" ${p.fill ? '' : 'disabled'}>Download Excel workbook</button><span class="caption" style="margin:0">Filled record, every gap and its method, method test scores, neighbours, flagged values and the methods paragraph.</span></div>
+      <div class="btn-row"><button class="btn secondary" id="d-tot" ${p.fill ? '' : 'disabled'}>Download monthly and yearly ${S.type === 'rain' ? 'totals' : 'means'} (CSV)</button><span class="caption" style="margin:0">With the share of each month and year that was filled, and the range if every filled value were at its lower or upper 90% limit.</span></div>
       ${canLab ? `<h2>Use it in Streamflow Lab</h2>
       <div class="btn-row"><button class="btn" id="d-lab" ${p.fill ? '' : 'disabled'}>Open in Streamflow Lab →</button><span class="caption" style="margin:0">Opens Streamflow Lab with this filled record already loaded.</span></div>
       <div class="btn-row"><button class="btn secondary" id="d-labcsv" ${p.fill ? '' : 'disabled'}>Download CSV for Streamflow Lab</button><span class="caption" style="margin:0">Just Date and Flow, ready to upload there.</span></div>` : ''}
       ${S.D.st.length > 1 ? `<h2>All stations</h2>
-      <div class="btn-row"><button class="btn secondary" id="d-all">Fill every station with its own best methods</button><button class="btn secondary" id="d-allcsv" ${filledAll ? '' : 'disabled'}>Download all filled stations (CSV)</button></div>
+      <div class="btn-row"><button class="btn secondary" id="d-all">Fill every station with its own best methods</button><button class="btn secondary" id="d-allcsv" ${filledAny ? '' : 'disabled'}>Download all ${filledAll ? '' : 'filled '}stations (CSV)</button></div>
       <div class="progress hidden" id="prog"><div></div></div><p class="caption" id="prog-msg">${filledAll ? 'Every station is filled.' : 'Each station is tested and filled in turn, using its own best neighbours and the settings you chose.'}</p>` : ''}
       ${p.fill ? `<h2>Methods paragraph for your report</h2><div class="para" id="para">${methodsParagraph().map(t => `<p>${esc(t)}</p>`).join('')}</div>
       <div class="btn-row"><button class="btn secondary" id="d-copy">Copy the paragraph</button></div>` : ''}
@@ -841,6 +874,7 @@
         <li>Gyau-Boakye, P. and Schultz, G. A. (1994). Filling gaps in runoff time series in West Africa. Hydrological Sciences Journal, 39(6), 621–636.</li>
         <li>Duan, N. (1983). Smearing estimate: a nonparametric retransformation method. Journal of the American Statistical Association, 78, 605–610.</li>
         <li>Pettitt, A. N. (1979). A non-parametric approach to the change-point problem. Applied Statistics, 28(2), 126–135.</li>
+        <li>Alexandersson, H. (1986). A homogeneity test applied to precipitation data. Journal of Climatology, 6(6), 661–675.</li>
         <li>Madival, H. P. (2026). Hydro Gap Fill. https://github.com/hpmadival/hydro-gap-fill</li>
       </ul>`;
     wireTarget(root);
@@ -848,6 +882,7 @@
     const name = tName();
     $('#d-csv', root).onclick = () => saveBlob(new Blob(['﻿' + csvText(filledRows(i))], { type: 'text/csv' }), `${name} - filled.csv`);
     $('#d-xl', root).onclick = () => { try { downloadExcel(i); } catch (e) { console.error(e); toast('Could not make the workbook: ' + e.message, 6000); } };
+    const tot = $('#d-tot', root); if (tot) tot.onclick = () => saveBlob(new Blob(['\uFEFF' + csvText(totalRows(i))], { type: 'text/csv' }), `${name} - monthly and yearly ${S.type === 'rain' ? 'totals' : 'means'}.csv`);
     const labRows = () => { const r = filledRows(i); return [['Date', `Flow (${S.unit || 'm³/s'})`], ...r.slice(1).map(x => [x[0], x[1]])]; };
     if (canLab) {
       $('#d-labcsv', root).onclick = () => saveBlob(new Blob(['﻿' + csvText(labRows())], { type: 'text/csv' }), `${name} - filled for Streamflow Lab.csv`);
@@ -873,7 +908,7 @@
     if (allcsv) allcsv.onclick = () => {
       const D = S.D, d = dates(), u = S.unit ? ` (${S.unit})` : '';
       const head = ['Date', ...D.st.flatMap(s => [`${s.name}${u}`, `${s.name} flag`])];
-      const rows = []; for (let t = 0; t < D.n; t++) rows.push([d[t], ...D.st.flatMap((s, j) => { const f = S.per[j].fill; return [ok(f.out[t]) ? round(f.out[t], 6) : '', flagOf(j, t)]; })]);
+      const rows = []; for (let t = 0; t < D.n; t++) rows.push([d[t], ...D.st.flatMap((s, j) => { const f = S.per[j] && S.per[j].fill; if (!f) return [ok(S.clean[j][t]) ? round(S.clean[j][t], 6) : '', ok(S.clean[j][t]) ? 'Observed (station not filled)' : 'Missing (station not filled)']; return [ok(f.out[t]) ? round(f.out[t], 6) : '', flagOf(j, t)]; })]);
       saveBlob(new Blob(['﻿' + csvText([head, ...rows])], { type: 'text/csv' }), `${S.source || 'stations'} - all filled.csv`);
     };
     const cp = $('#d-copy', root); if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(methodsParagraph().join('\n\n')); toast('Copied.'); } catch (e) { toast('Select the text and copy it by hand.'); } };
@@ -889,6 +924,7 @@
       ['Flags in the Filled record sheet'], ['Observed', 'measured value, kept'], ['Filled', 'the value was blank and has been estimated'], ['Removed by checks, then filled', 'the measured value failed a check, was removed and estimated'], ['Missing, not filled', 'gap too long, or no method could estimate it'], [],
       ['Made with Hydro Gap Fill (hpmadival.github.io). Filled values are estimates; keep the flags.']], [40, 70]);
     add('Filled record', filledRows(i), [12, 18, 30, 34, 16, 16, 18]);
+    add(S.type === 'rain' ? 'Monthly and yearly totals' : 'Monthly and yearly means', totalRows(i), [12, 16, 16, 16, 16, 14]);
     add('Gaps', [['Start', 'End', `Length (${stepWord()})`, 'Length class', 'Values filled', 'Methods used'], ...f.gaps.map(g => {
       const ids = {}; let k = 0; for (let t = g.i0; t <= g.i1; t++) { const u = f.used[t]; if (u && u !== 'missing') { ids[u] = (ids[u] || 0) + 1; k++; } }
       return [GF.label(D, g.i0), GF.label(D, g.i1), g.len, clsName(GF.classIndex(D.step, g.len)), k, Object.entries(ids).sort((a, b) => b[1] - a[1]).map(([id, n]) => `${GF.methodName(id)} (${n})`).join('; ')];

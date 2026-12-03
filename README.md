@@ -12,14 +12,24 @@ Everything runs in your browser. Your data is never uploaded.
 
 ## The eight steps
 
-1. **Load your data.** Wide files (a date column, then one column per station), long files (station, date, value, as in India-WRIS and CWC downloads), IMD day-column files, or Year/Month/Day columns. CSV or Excel. Title lines are skipped. Locations and catchment areas can be loaded from a file or typed in.
+1. **Load your data.** It works directly with India-WRIS and CWC downloads: title lines, station codes, latitude and longitude columns, and hourly readings are all handled.
+   - Readings become daily values: averaged for flow, added up for rainfall.
+   - A file holding both water level and discharge is split into separate series.
+   - Wide files, IMD day-column files and Year/Month/Day columns also work, as CSV or Excel.
+   - A folded "How your file should look" box shows each layout and has templates to download.
+   - Locations and catchment areas can be loaded from a file or typed in.
 2. **Check data quality.** Flags missing-value codes, values below or above limits, outliers for each month, repeated values (stuck gauge), flow spikes, and isolated heavy rain. You keep or remove each flagged value.
 3. **Find the gaps.** Counts the gaps and sorts them into short, medium, long and very long. Shows the month each missing value falls in.
-4. **Neighbour stations.** Ranks the other stations by correlation (in logs for flow). For upstream and downstream gauges it finds the travel time. It also checks consistency with a double mass curve and the Pettitt test.
+4. **Neighbour stations.** Ranks the other stations by correlation (in logs for flow). For upstream and downstream gauges it finds the travel time. It also checks consistency with a double mass curve, the Pettitt test and the SNHT.
 5. **Choose fill methods.** Tick the methods to compare. Methods that cannot run say why.
-6. **Test the methods.** Made-up gaps of each length class are filled by every method and scored with NSE, KGE, NSE of log flow, RMSE, MAE, PBIAS and R² (and wet–dry match for rain). The average of the top three methods is tested too.
-7. **Fill the gaps.** "Best from testing" fills each gap with the winning method for its length. If that method cannot fill a day, the next one in the ranking does. Every filled value has a 90% range based on the test errors.
-8. **Download results.** The filled record as CSV, with a flag, the method and the 90% range for every value. An Excel workbook with gaps, test scores, neighbours and flagged values. A methods paragraph for your report. Buttons to open the filled record in Streamflow Lab, or fill every station at once.
+6. **Test the methods.** Made-up gaps of each length class are filled by every method and scored with NSE, KGE, NSE of log flow, RMSE, MAE, PBIAS and R² (and wet–dry match for rain). The average of the top three methods is tested too. A split-half check shows whether the 90% ranges really hold 9 out of 10 real values.
+7. **Fill the gaps.** "Best from testing" fills each gap with the winning method for its length. If that method cannot fill a day, the next one in the ranking does. Every filled value has a 90% range, set from the 90th percentile of the test errors. If a record is too short to test, a standard order of methods is used, and the app says so.
+8. **Download results.**
+   - The filled record as CSV, with a flag, the method and the 90% range for every value.
+   - Monthly and yearly totals (rainfall) or means, with the share filled and the range.
+   - An Excel workbook with gaps, test scores, neighbours and flagged values.
+   - A methods paragraph for your report.
+   - Buttons to open the filled record in Streamflow Lab, or fill every station at once.
 
 ## The fill methods
 

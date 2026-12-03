@@ -94,7 +94,7 @@
     const width = r => r.filter(c => c !== null && c !== undefined && String(c).trim() !== '').length;
     const widest = Math.max(...rows.slice(0, 40).map(width));
     let start = 0; while (start < Math.min(25, rows.length - 1) && width(rows[start]) < Math.max(2, widest * 0.6)) start++;
-    const cell = v => v === null || v === undefined ? '' : v instanceof Date ? GF.iso(Math.round(v.getTime() / 864e5)) : v;
+    const cell = v => v === null || v === undefined ? '' : v instanceof Date ? GF.iso(Math.floor((v.getTime() - v.getTimezoneOffset() * 60000) / 864e5)) + (v.getHours() || v.getMinutes() ? ' ' + String(v.getHours()).padStart(2, '0') + ':' + String(v.getMinutes()).padStart(2, '0') : '') : v;
     return { head: rows[start].map(v => String(cell(v)).trim()), rows: rows.slice(start + 1).map(r => r.map(cell)), skipped: start };
   };
 
@@ -108,11 +108,15 @@
      Returns { out: Map(name -> [[key, value]]), step, note, skippedCols } */
   GF.readSeries = (t, opt = {}) => {
     const agg = opt.agg || 'mean', forced = opt.step || 'auto', order = opt.dateOrder || 'dmy', fileName = opt.fileName || 'Station';
-    const head = t.head.map(h => String(h ?? '')), rows = t.rows, low = head.map(h => h.toLowerCase().trim());
+    const head = t.head.map(h => String(h ?? '').trim()), rows = t.rows;
+    const low = head.map(h => h.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_.]+/g, ' ').replace(/\s+/g, ' ').toLowerCase().trim());
     const fi = re => low.findIndex(h => re.test(h));
     const yi = fi(/^(year|yr|yyyy)$/), mi = fi(/^(month|mon|mm|mnth)$/), di = fi(/^(day|dd|dy|date of month)$/);
     const dayCols = low.map((h, i) => [h.match(/^(?:d|day ?)?([1-9]|[12]\d|3[01])$/), i]).filter(x => x[0]).map(x => [+x[0][1], x[1]]);
-    const out = new Map(); const add = (s, k, v) => { if (!out.has(s)) out.set(s, []); out.get(s).push([k, v]); };
+    const out = new Map(); const add = (s, k, v) => { if (!out.has(s)) out.set(s, []); out.get(s).push([k, v, v]); };
+    // several readings for one day: keep the mean (flow, level) and the total (rainfall)
+    const addBoth = (s, k, vs) => { if (!out.has(s)) out.set(s, []); if (!vs.length) { out.get(s).push([k, NaN, NaN]); return; } const sum = vs.reduce((p, q) => p + q, 0); out.get(s).push([k, sum / vs.length, sum]); };
+    void agg;
     let sti = fi(/^(station|gauge|site|stn) ?name$/); if (sti < 0) sti = fi(/^(station|gauge|site|stn)( ?(code|id|no\.?|number))?$|^id$|^name$/);
     const baseName = fileName.replace(/\.\w+$/, '');
     if (dayCols.length >= 28 && yi >= 0 && mi >= 0) {
@@ -139,21 +143,29 @@
     } else throw Error('No date column was found. Use a column called Date, or Year, Month (and Day) columns.');
     const getKey = r => { const d = getDay(r); return ok(d) ? keyOf(step, d) : NaN; };
     const skip = /(lat|lon|long|elev|altitude|area|code|^id$|district|state|basin|river|tehsil|block|unit|type|flag|remark|quality|status|hour)/;
+    // a column called "Gauge" or "Station" that holds numbers is a value column, unless another value column exists
+    if (sti >= 0) {
+      const sample = rows.slice(0, 300), numShare = sample.filter(r => ok(num(r[sti]))).length / Math.max(1, sample.length);
+      const others = head.map((h, i) => i).filter(i => i !== sti && !used.has(i) && !skip.test(low[i]) && sample.some(r => ok(num(r[i]))));
+      if (numShare > 0.9 && !others.length) { used.delete(sti); sti = -1; }
+    }
     const skippedCols = [];
     if (sti >= 0) {
       const cand = head.map((h, i) => i).filter(i => !used.has(i) && !skip.test(low[i]) && rows.slice(0, 300).some(r => ok(num(r[i]))));
       const vi = cand.find(i => /(value|discharge|flow|rain|precip|level|data|^q\b|cumec)/.test(low[i])) ?? cand[0];
       if (vi === undefined) throw Error('A station column was found, but no column of values.');
+      let tci = low.findIndex((h, i) => !used.has(i) && i !== vi && /^(data ?type( code| name)?|parameter( name)?|variable( name)?|type)$/.test(h));
+      if (tci >= 0 && new Set(rows.slice(0, 5000).map(r => String(r[tci]).trim())).size < 2) tci = -1;
       const acc = new Map();
       for (const r of rows) {
         const k = getKey(r); if (!ok(k)) continue;
-        const s = String(r[sti]).trim() || 'Station', v = num(r[vi]), key = s + '\u0001' + k;
+        const s = (String(r[sti]).trim() || 'Station') + (tci >= 0 ? ` (${String(r[tci]).trim()})` : ''), v = num(r[vi]), key = s + '\u0001' + k;
         if (!acc.has(key)) acc.set(key, [s, k, [], 0]); const e = acc.get(key); e[3]++; if (ok(v)) e[2].push(v);
       }
       let multi = 0;
-      for (const [, [s, k, vs, c]] of acc) { if (c > 1) multi++; add(s, k, vs.length ? (agg === 'sum' ? vs.reduce((p, q) => p + q, 0) : vs.reduce((p, q) => p + q, 0) / vs.length) : NaN); }
-      let note = 'long layout (station, date, value)';
-      if (multi) note += `; ${multi} ${step === 'day' ? 'days' : 'months'} had several readings, which were ${agg === 'sum' ? 'added up' : 'averaged'}`;
+      for (const [, [s, k, vs, c]] of acc) { if (c > 1) multi++; addBoth(s, k, vs); }
+      let note = 'long layout (station, date, value)' + (tci >= 0 ? `, split by ${head[tci]}` : '');
+      if (multi) note += `; ${multi} ${step === 'day' ? (multi === 1 ? 'day' : 'days') : (multi === 1 ? 'month' : 'months')} had several readings, which are added up for rainfall and averaged for other data`;
       return { out, step, note, skippedCols };
     }
     const cols = head.map((h, i) => i).filter(i => {
@@ -170,14 +182,14 @@
       for (const i of cols) { const nm = head[i] || 'Column ' + (i + 1), key = nm + '\u0001' + k, v = num(r[i]); if (!acc.has(key)) acc.set(key, [nm, k, [], 0]); const e = acc.get(key); e[3]++; if (ok(v)) e[2].push(v); }
     }
     let multi = 0;
-    for (const [, [s, k, vs, c]] of acc) { if (c > 1) multi++; add(s, k, vs.length ? (agg === 'sum' ? vs.reduce((p, q) => p + q, 0) : vs.reduce((p, q) => p + q, 0) / vs.length) : NaN); }
+    for (const [, [s, k, vs, c]] of acc) { if (c > 1) multi++; addBoth(s, k, vs); }
     let note = cols.length > 1 ? 'wide layout (one column for each station)' : 'one date column and one value column';
-    if (multi) note += `; ${multi} repeated ${step === 'day' ? 'days' : 'months'} were ${agg === 'sum' ? 'added up' : 'averaged'}`;
+    if (multi) note += `; ${multi} ${step === 'day' ? (multi === 1 ? 'day appears' : 'days appear') : (multi === 1 ? 'month appears' : 'months appear')} more than once (added up for rainfall and averaged for other data`;
     return { out, step, note, skippedCols };
   };
 
   /* Puts every station on one shared time axis. map: Map(name -> [[key, value]]) */
-  GF.build = (map, step) => {
+  GF.build = (map, step, useSum) => {
     let lo = Infinity, hi = -Infinity;
     for (const a of map.values()) for (const [k] of a) { if (k < lo) lo = k; if (k > hi) hi = k; }
     const n = hi - lo + 1;
@@ -191,7 +203,7 @@
     const st = [];
     for (const [name, a] of map) {
       const raw = new Float64Array(n).fill(NaN); let any = false;
-      for (const [k, v] of a) { const j = k - lo; if (ok(v)) { raw[j] = v; any = true; } }
+      for (const e of a) { const k = e[0], v = useSum && e.length > 2 ? e[2] : e[1], j = k - lo; if (ok(v)) { raw[j] = v; any = true; } }
       if (any) st.push({ name: String(name), raw });
     }
     if (!st.length) throw Error('No station values were found.');
@@ -307,6 +319,14 @@
     for (let t = 0; t < n - 1; t++) { let U = 0; for (let i = 0; i <= t; i++) for (let j = t + 1; j < n; j++) U += Math.sign(x[i] - x[j]); if (Math.abs(U) > K) { K = Math.abs(U); at = t; } }
     return { K, at, p: Math.min(1, 2 * Math.exp(-6 * K * K / (n ** 3 + n ** 2))) };
   };
+  /* standard normal homogeneity test (Alexandersson, 1986); p value from 2000 simulated normal series */
+  const snhtT = x => { const n = x.length, m = GF.mean(x), s = GF.sd(x) || 1, z = x.map(v => (v - m) / s); let T0 = 0, at = 0, c = 0; const tot = z.reduce((a, b) => a + b, 0); for (let k = 1; k < n; k++) { c += z[k - 1]; const z1 = c / k, z2 = (tot - c) / (n - k), T = k * z1 * z1 + (n - k) * z2 * z2; if (T > T0) { T0 = T; at = k - 1; } } return { T0, at }; };
+  const SNHT_SIM = new Map();
+  GF.snht = x => {
+    if (x.length < 8) return null; const n = x.length, r = snhtT(x);
+    if (!SNHT_SIM.has(n)) { const R = GF.rng(99 + n), sims = []; for (let k = 0; k < 2000; k++) { const y = []; for (let i = 0; i < n; i++) { let u = 0; while (!u) u = R(); y.push(Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * R())); } sims.push(snhtT(y).T0); } SNHT_SIM.set(n, sims); }
+    const sims = SNHT_SIM.get(n); return { T0: r.T0, at: r.at, p: sims.filter(v => v >= r.T0).length / sims.length };
+  };
   GF.consistency = (D, clean, i, donors, type) => {
     const per = D.step === 'day' ? 365 : 12, years = new Map();
     for (let t = 0; t < D.n; t++) { const y = D.year[t]; if (!years.has(y)) years.set(y, []); years.get(y).push(t); }
@@ -321,11 +341,12 @@
     if (rows.length < 3) return { rows, note: 'Too few complete years shared with the neighbours.' };
     const mT = GF.mean(rows.map(r => r.target)), mR = GF.mean(rows.map(r => r.ref));
     const ratio = rows.map(r => type === 'other' ? r.target - mT - (r.ref - mR) : r.target / mT / (r.ref / mR));
-    const P = GF.pettitt(ratio);
+    const P = GF.pettitt(ratio), N = GF.snht(ratio);
     let cT = 0, cR = 0; rows.forEach(r => { cT += r.target; cR += r.ref; r.cumTarget = cT; r.cumRef = cR; });
     let verdict = 'Too few years for the test';
-    if (P) verdict = P.p < 0.01 ? 'Likely break' : P.p < 0.05 ? 'Possible break' : 'No clear break';
-    return { rows, ratio, P, verdict, breakYear: P ? rows[P.at + 1] && rows[P.at + 1].year : null };
+    if (P && N) verdict = P.p < 0.01 && N.p < 0.01 ? 'Likely break' : (P.p < 0.05 || N.p < 0.05) ? 'Possible break' : 'No clear break';
+    const at = P && N ? (P.p <= N.p ? P.at : N.at) : P ? P.at : 0;
+    return { rows, ratio, P, N, verdict, breakYear: rows[at + 1] ? rows[at + 1].year : null };
   };
 
   /* ================= filling methods ================= */
@@ -645,8 +666,10 @@
       kge: ok(r) && ok(alpha) && ok(beta) ? 1 - Math.sqrt((r - 1) ** 2 + (alpha - 1) ** 2 + (beta - 1) ** 2) : NaN
     };
     const fo = obs.map(v => tr.f(v)), fs = sim.map(v => tr.f(v));
-    let e2 = 0; for (let i = 0; i < n; i++) e2 += (fs[i] - fo[i]) ** 2;
-    out.sdT = Math.sqrt(e2 / Math.max(1, n - 1)); // spread of errors in transformed units, for the band
+    // half-width of the 90% range = 90th percentile of the absolute errors (in logs for flow);
+    // stored divided by 1.645 so it can be used like a standard deviation. Works for heavy-tailed errors too.
+    const ae = fs.map((v, i) => Math.abs(v - fo[i])).sort((a, b) => a - b);
+    out.sdT = GF.qSorted(ae, 0.9) / 1.645;
     if (type === 'flow') { const m = GF.mean(fo); let a = 0, b = 0; for (let i = 0; i < n; i++) { a += (fs[i] - fo[i]) ** 2; b += (fo[i] - m) ** 2; } out.lognse = b > 0 ? 1 - a / b : NaN; }
     if (type === 'rain') { let hit = 0; for (let i = 0; i < n; i++) if ((obs[i] >= 1) === (sim[i] >= 1)) hit++; out.wetdry = 100 * hit / n; }
     return out;
@@ -694,8 +717,8 @@
   /* Tests every method on one class of made-up gaps.
      Returns per method: score, predictions at hidden points (for the ensemble and charts). */
   GF.testClass = (D, x, donors, methods, set, opt) => {
-    const xm = Float64Array.from(x), hidden = [];
-    for (const [s, e] of set.gaps) for (let t = s; t <= e; t++) { hidden.push(t); xm[t] = NaN; }
+    const xm = Float64Array.from(x), hidden = [], gapOf = [];
+    set.gaps.forEach(([s, e], g) => { for (let t = s; t <= e; t++) { hidden.push(t); gapOf.push(g); xm[t] = NaN; } });
     const ctx = GF.context(D, xm, donors, { ...opt, extend: false });
     const trFull = GF.transform(opt.type, x);
     const res = {};
@@ -705,9 +728,25 @@
       if (p) hidden.forEach((t, k) => { if (ok(p[t])) { obs.push(x[t]); sim.push(p[t]); pred[k] = p[t]; } });
       const sc = GF.score(obs, sim, opt.type, trFull);
       sc.cover = hidden.length ? 100 * obs.length / hidden.length : 0;
+      sc.inband = bandCheck(hidden, gapOf, x, pred, trFull);
       res[id] = { score: sc, pred };
     }
-    return { hidden, obs: hidden.map(t => x[t]), res };
+    return { hidden, gapOf, obs: hidden.map(t => x[t]), res };
+  };
+  /* share of real values inside the 90% range, when the range width is learnt from the other half of the test gaps */
+  function bandCheck(hidden, gapOf, x, pred, tr) {
+    const err = [[], []];
+    hidden.forEach((t, k) => { if (ok(pred[k])) err[gapOf[k] % 2].push(tr.f(x[t]) - tr.f(pred[k])); });
+    if (err[0].length < 5 || err[1].length < 5) return NaN;
+    let inside = 0, tot = 0;
+    for (const h of [0, 1]) { const w = GF.qSorted(err[1 - h].map(Math.abs).sort((a, b) => a - b), 0.9); for (const v of err[h]) { tot++; if (Math.abs(v) <= w) inside++; } }
+    return 100 * inside / tot;
+  }
+  /* order used when no test could be run: a sensible order from the hydrology literature */
+  GF.defaultOrder = (type, step, cls) => {
+    const self = type === 'rain' ? ['bridge', 'clim'] : cls === 0 ? ['loglin', 'pchip', 'lin', 'bridge', 'clim'] : ['bridge', 'loglin', 'clim'];
+    const nb = type === 'rain' ? ['ccw', 'nr', 'idw', 'mlr', 'knn', 'regm', 'reg', 'qm'] : ['mlr', 'regm', 'move', 'knn', 'reg', 'qm', 'area', 'ccw', 'nr'];
+    return cls === 0 && type !== 'rain' ? [...self.slice(0, 3), ...nb, ...self.slice(3)] : [...nb, ...self];
   };
   /* ranks methods for one class. Methods that fill less than minCover % of the test values go after the others. */
   GF.rank = (res, metric, minCover = 60) => {
@@ -726,6 +765,7 @@
       if (c) { const v = tr.inv(s / c); pred[k] = type === 'other' ? v : Math.max(0, v); obs.push(test.obs[k]); sim.push(pred[k]); }
     }
     const sc = GF.score(obs, sim, type, tr); sc.cover = 100 * obs.length / test.hidden.length;
+    sc.inband = bandCheck(test.hidden, test.gapOf, test.hidden.map((_, k) => test.obs[k]).reduce((a, v, k) => { a[test.hidden[k]] = v; return a; }, []), pred, tr);
     test.res.ens = { score: sc, pred, members: top };
     return top;
   };
@@ -747,7 +787,9 @@
     };
     let skippedLong = 0;
     for (const g of ctx.gaps) {
-      const c = GF.classIndex(D.step, g.len), pl = plan ? (plan[c] || nearestPlan(plan, c)) : null;
+      const c = GF.classIndex(D.step, g.len);
+      let pl = plan ? (plan[c] || nearestPlan(plan, c)) : null;
+      if (!pl && mode === 'best') pl = { order: GF.defaultOrder(opt.type, D.step, c).filter(id => (opt.allowed || []).includes(id)), sd: {}, members: [], fallback: true };
       const tooLong = opt.maxGap > 0 && g.len > opt.maxGap;
       for (let t = g.i0; t <= g.i1; t++) {
         used[t] = 'missing';
