@@ -154,24 +154,62 @@
     S.files.push({ name: label, note, stations: added });
     if (S.files.length === 1) setType(S.type);
   }
+  /* station details written above the data or on a separate sheet, as in India-WRIS and CWC downloads:
+     "Station Name: Mudhol", or "Station Name" in one cell and "Mudhol" in the next */
+  const META = { station: /^(station|site|gauge)( ?name)?$/, code: /^(station|site)? ?code$/, lat: /^lat(itude)?$/, lon: /^(lon|long|longitude)$/, area: /(catchment|drainage|basin)? ?area/, river: /^river( name)?$/ };
+  function readMeta(rows) {
+    const meta = {};
+    const take = (label, value) => {
+      const l = String(label ?? '').replace(/[_:]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase(), v = String(value ?? '').trim();
+      if (!l || !v || l.length > 40) return;
+      for (const [k, re] of Object.entries(META)) if (re.test(l) && meta[k] === undefined) meta[k] = k === 'lat' || k === 'lon' || k === 'area' ? GF.num(v.replace(/[^\d.\-]/g, '')) : v;
+    };
+    for (const r of rows.slice(0, 60)) {
+      const cells = (r || []).map(c => c instanceof Date ? '' : String(c ?? '').trim()).filter(c => c !== '');
+      if (!cells.length) continue;
+      if (cells.length === 1 && cells[0].includes(':')) { const [a, ...b] = cells[0].split(':'); take(a, b.join(':')); continue; }
+      for (let k = 0; k + 1 < cells.length; k++) { if (cells[k].includes(':') && cells[k].split(':')[1].trim()) { const [a, ...b] = cells[k].split(':'); take(a, b.join(':')); } else take(cells[k], cells[k + 1]); }
+    }
+    // a sheet that is one table of many stations is data, not station details
+    return Object.keys(meta).length ? meta : null;
+  }
+  const GENERIC = /^(value|data value|data|discharge|flow|q|level|water level|rainfall|rain|daily discharge|discharge \(.*\)|flow \(.*\)|q \(.*\)|value \(.*\)|.*cumec.*|.*m3\/s.*|.*m³\/s.*)$/i;
   async function readFile(file) {
-    const name = file.name, ext = (name.split('.').pop() || '').toLowerCase();
-    let tables = [];
+    const name = file.name, ext = (name.split('.').pop() || '').toLowerCase(), base = name.replace(/\.\w+$/, '');
+    let tables = [], meta = {};
     if (['xlsx', 'xls', 'xlsm', 'ods'].includes(ext)) {
       if (!window.XLSX) throw Error('The Excel reader did not load. Check your internet connection, or save the sheet as CSV.');
       const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
       for (const sn of wb.SheetNames) {
         const rows = XLSX.utils.sheet_to_json(wb.Sheets[sn], { header: 1, raw: true, defval: null, blankrows: false });
-        if (rows.length > 3) tables.push({ t: GF.fromRows(rows), label: wb.SheetNames.length > 1 ? `${name.replace(/\.\w+$/, '')} – ${sn}` : name.replace(/\.\w+$/, '') });
+        if (!rows.length) continue;
+        Object.assign(meta, Object.fromEntries(Object.entries(readMeta(rows) || {}).filter(([k]) => meta[k] === undefined)));
+        if (rows.length > 3) tables.push({ t: GF.fromRows(rows), label: wb.SheetNames.length > 1 ? `${base} – ${sn}` : base, sheet: sn });
       }
-    } else tables.push({ t: GF.parseCSV(await file.text()), label: name.replace(/\.\w+$/, '') });
-    for (const { t, label } of tables) {
-      const low = t.head.map(h => String(h).toLowerCase());
+    } else {
+      const text = await file.text();
+      Object.assign(meta, readMeta(text.split(/\r?\n/).slice(0, 40).map(l => l.split(/[,;\t]/))) || {});
+      tables.push({ t: GF.parseCSV(text), label: base });
+    }
+    const station = meta.station || meta.code || null, done = [], failed = [];
+    for (const { t, label, sheet } of tables) {
       // a locations file? Only if it has no date or time column and each station appears once.
       // (India-WRIS data files also carry latitude and longitude on every row.)
-      if (isLocations(t)) { readLocations(t); continue; }
-      const r = GF.readSeries(t, { agg: S.type === 'rain' ? 'sum' : 'mean', step: S.tstep, dateOrder: S.dateOrder, fileName: label });
-      addSeries(r.out, r.step, label, r.note + (t.skipped ? `; ${t.skipped} title line${t.skipped > 1 ? 's' : ''} skipped` : '') + (r.skippedCols.length ? `; left out: ${r.skippedCols.join(', ')}` : ''));
+      if (isLocations(t)) { readLocations(t); done.push(label); continue; }
+      let r;
+      try { r = GF.readSeries(t, { agg: S.type === 'rain' ? 'sum' : 'mean', step: S.tstep, dateOrder: S.dateOrder, fileName: station || base }); }
+      catch (e) { failed.push({ label, sheet, msg: e.message }); continue; }
+      { let nv = 0; for (const a of r.out.values()) for (const e of a) if (ok(e[1])) nv++; if (nv < 10 && tables.length > 1) { failed.push({ label, sheet, msg: 'too few values' }); continue; } }
+      // one value column with a generic name ("Discharge (cumec)") takes the station name from the details
+      if (station && r.out.size === 1) { const [k, v] = [...r.out][0]; if (GENERIC.test(String(k).trim()) || k === base) { r.out = new Map([[station, v]]); } }
+      const label2 = tables.length > 1 && sheet ? `${base} (sheet “${sheet}”)` : label;
+      addSeries(r.out, r.step, label2, r.note + (t.skipped ? `; ${t.skipped} title line${t.skipped > 1 ? 's' : ''} skipped` : '') + (r.skippedCols.length ? `; left out: ${r.skippedCols.join(', ')}` : '') + (failed.length ? `; sheet${failed.length > 1 ? 's' : ''} ${failed.map(f => '“' + f.sheet + '”').join(', ')} had no dates and ${failed.length > 1 ? 'were' : 'was'} read as station details` : ''));
+      done.push(label);
+      if (station && (ok(meta.lat) || ok(meta.area))) for (const st of r.out.keys()) { const e = S.coords.get(st) || {}; if (ok(meta.lat) && !ok(e.lat)) { e.lat = meta.lat; e.lon = meta.lon; } if (ok(meta.area) && meta.area > 0 && !ok(e.area)) e.area = meta.area; S.coords.set(st, e); }
+    }
+    if (!done.length) {
+      if (failed.length > 1) throw Error(`none of its ${failed.length} sheets has a date column (${failed.map(f => '“' + f.sheet + '”').join(', ')}). Use a column called Date, or Year, Month (and Day) columns.`);
+      throw Error(failed[0] ? failed[0].msg : 'no table was found.');
     }
   }
   function isLocations(t) {
