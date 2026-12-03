@@ -1,149 +1,42 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hydro Gap Fill</title>
-<meta name="description" content="Free browser tool to quality-check and fill gaps in daily or monthly rainfall and streamflow records with statistical methods, with consistency tests and accuracy testing.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="assets/style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hydro Gap Fill</title>
+  <meta name="description" content="Hydro Gap Fill: check and fill gaps in daily or monthly streamflow and rainfall records. Tests up to 16 methods on your own data and fills each gap with the method that scored best. Runs in your browser.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Cpath d=%27M2 20 C6 20 7 9 11 9%27 fill=%27none%27 stroke=%27%23257de0%27 stroke-width=%273%27 stroke-linecap=%27round%27/%3E%3Cpath d=%27M11 9 C15 9 17 17 21 17%27 fill=%27none%27 stroke=%27%23f47230%27 stroke-width=%273%27 stroke-dasharray=%272 3%27/%3E%3Cpath d=%27M21 17 C25 17 27 13 30 13%27 fill=%27none%27 stroke=%27%23257de0%27 stroke-width=%273%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/style.css">
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
+  <script src="js/fill.js" defer></script>
+  <script src="js/app.js" defer></script>
 </head>
 <body>
-<header class="top"><div class="in">
- <a class="brand" href="index.html">Hydro Gap Fill</a>
- <nav><a href="index.html" aria-current="page">Tool</a><a href="guide.html">Guide</a><a href="guide.html#cite">How to cite</a><a href="https://github.com/hpmadival/hydro-gap-fill">GitHub</a></nav>
-</div></header>
-<div class="hero"><div class="in">
- <h1>Check and fill gaps in rainfall and streamflow records</h1>
- <p>Load daily or monthly station data (IMD, India-WRIS and CWC files work directly). The tool flags doubtful values for you to review, tests each station for consistency, fills gaps with statistical methods, shows how accurate each method is on your own data, and gives back clean files with a flag for every value. Your data never leaves your computer.</p>
-</div></div>
-
-<main class="wrap" id="app">
- <div class="steps" id="stepnav" aria-label="Steps"></div>
-
- <!-- 1 LOAD -->
- <section class="step" data-title="Load data">
-  <div class="stephead"><div><h2>Load your station records</h2><p>One or more files. Each station becomes one series. Tell the tool what the data are so it uses sensible checks.</p></div></div>
-  <div class="side">
-   <div class="stack">
-    <div class="panel">
-     <label>What kind of data?</label><div class="seg" id="type"><button data-k="rain">Rainfall</button><button data-k="flow">Streamflow</button><button data-k="other">Other</button></div>
-     <label>Time step</label><div class="seg" id="tstep"><button data-k="auto">Detect</button><button data-k="day">Daily</button><button data-k="month">Monthly</button></div>
-     <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose data files" style="margin-top:14px"><b>Drop CSV or Excel files</b><span class="hint">or tap to choose. Several files are merged by station.</span></div>
-     <input type="file" id="file" accept=".csv,.txt,.tsv,.xlsx,.xls" multiple hidden>
-     <div class="status" id="status">No data loaded.</div>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="30" height="30"><path d="M2 20 C6 20 7 9 11 9" fill="none" stroke="#257de0" stroke-width="2.4" stroke-linecap="round"/><path d="M11 9 C15 9 17 17 21 17" fill="none" stroke="#f47230" stroke-width="2.4" stroke-dasharray="2 3"/><path d="M21 17 C25 17 27 13 30 13" fill="none" stroke="#257de0" stroke-width="2.4" stroke-linecap="round"/><path d="M2 27 H30" stroke="#9dc8f7" stroke-width="2" stroke-linecap="round"/></svg>
+      </div>
+      <div>
+        <div class="brand-name">Hydro Gap Fill</div>
+        <div class="brand-sub">Test every method, fill with the best</div>
+      </div>
     </div>
-    <div class="panel"><h4>Examples (synthetic)</h4><div class="btns"><button id="exR">Daily rainfall</button><button id="exQ">Daily streamflow</button><button id="exM">Monthly rainfall</button><button id="exI">IMD day-column file</button></div><p class="hint">Made-up data with planted errors, so you can see every check work.</p></div>
-    <div class="panel"><h4>Station locations <span class="tag">optional</span></h4><p class="hint">Needed only for inverse distance filling. CSV with station, latitude, longitude.</p><div class="drop" id="dropC" tabindex="0" role="button" aria-label="Choose a locations file" style="padding:12px"><span class="hint">Drop locations file</span></div><input type="file" id="fileC" accept=".csv,.txt,.xlsx" hidden><div class="status" id="statusC"></div></div>
-   </div>
-   <div class="stack">
-    <div class="help"><b>File layouts it reads.</b>
-     <br><b>Wide</b>: a date column (or year, month, day) and one column per station.
-     <br><b>Long</b>: station, date and value columns, as in India-WRIS and CWC downloads. Several readings in one day are combined (rain added, flow averaged).
-     <br><b>IMD day columns</b>: year, month and columns 1 to 31.
-     <br><b>Monthly</b>: a date like 2005-06, or year and month columns.
-     <br>Blank cells, NaN, −999 and similar codes count as missing. Title lines above the header are skipped.</div>
-    <div class="tiles" id="tiles1"></div>
-    <div class="sheet"><div class="bar"><h4>Data available by station and year</h4><div class="tools"><button data-save="fHeat1" data-name="data availability before">PNG</button><button data-save="fHeat1" data-name="data availability before" data-svg="1">SVG</button></div></div><div class="legend hmleg"></div><div class="fig sm" id="fHeat1"></div></div>
-   </div>
-  </div>
-  <div class="stepnav"><span></span><button class="primary" data-go="next" id="next1" disabled>Next: check the values</button></div>
- </section>
-
- <!-- 2 CHECK -->
- <section class="step" data-title="Check values">
-  <div class="stephead"><div><h2>Check every value</h2><p>Rules flag doubtful values. Impossible values are removed. Suspect values are kept unless you reject them, because extreme events are often real. Review the list and decide.</p></div></div>
-  <div class="side">
-   <div class="panel">
-    <h4>Rules</h4>
-    <label for="codes">Missing-value codes</label><input type="text" id="codes">
-    <div class="row2"><div><label for="lo">Lowest valid value</label><input type="number" step="any" id="lo"></div><div><label for="hi">Highest valid value <details class="tip"><summary>?</summary><span class="tipbox">Values above this are physically doubtful and are removed unless you keep them in the review list. Leave empty for no limit.</span></details></label><input type="number" step="any" id="hi" placeholder="no limit"></div></div>
-    <div class="row2"><div><label for="z">Outlier score limit <details class="tip"><summary>?</summary><span class="tipbox">For each calendar month the tool finds the typical value and spread (median and median absolute deviation, on logarithms for rain and flow). A value more than this many spreads above typical is flagged. Larger means fewer flags.</span></details></label><input type="number" step="0.5" min="2" id="z"></div><div><label for="flat">Repeated value (steps) <details class="tip"><summary>?</summary><span class="tipbox">The same non-zero value this many days (or months) in a row usually means a stuck instrument or copied data.</span></details></label><input type="number" step="1" min="2" id="flat"></div></div>
-    <div class="row2"><div id="spikeBox"><label for="spike">Spike ratio <details class="tip"><summary>?</summary><span class="tipbox">Streamflow only: a day more than this many times higher than both the day before and after.</span></details></label><input type="number" step="1" min="2" id="spike"></div><div id="isoBox"><label for="iso">Isolated rain (mm) <details class="tip"><summary>?</summary><span class="tipbox">Rainfall only: at least this much rain at one station while all other stations report less than 1 mm that day.</span></details></label><input type="number" step="5" min="1" id="iso"></div></div>
-    <label class="chk" style="margin-top:12px"><input type="checkbox" id="drop2"> Reject all suspect values by default</label>
-    <div class="btns"><button class="sm" id="resetRules">Restore default rules</button></div>
-   </div>
-   <div class="stack">
-    <div class="panel"><h4>Summary by station</h4><div class="scroll"><table id="qcT"></table></div></div>
-    <div class="panel"><div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:end"><div><h4>Review flagged values</h4><p class="hint">Keep a value if you believe it, remove it if you do not. Removed values become gaps that can be filled.</p></div>
-      <div class="btns" style="margin:0"><select id="rvSt" aria-label="Station" style="width:auto"></select><select id="rvWhy" aria-label="Reason" style="width:auto"></select></div></div>
-     <div class="btns"><button class="sm" id="keepAll">Keep all shown</button><button class="sm" id="dropAll">Remove all shown</button><span class="status" id="rvCount" style="margin:0"></span></div>
-     <div class="scroll" style="margin-top:8px"><table id="rvT"></table></div>
-     <div class="btns"><button class="sm" id="rvPrev">Previous</button><span class="status" id="rvPage" style="margin:0"></span><button class="sm" id="rvNext">Next</button></div>
+    <nav id="steps" aria-label="Steps"></nav>
+    <div class="side-foot">
+      <div id="dataset-chip" class="dataset-chip hidden"></div>
+      <p>Your data never leaves your computer. Everything is calculated in this browser tab.</p>
+      <p><a href="https://hpmadival.github.io/streamflow-lab/" target="_blank" rel="noopener">Streamflow Lab</a> · <a href="https://hpmadival.github.io" target="_blank" rel="noopener">More hydrology tools</a></p>
     </div>
-   </div>
-  </div>
-  <div class="stepnav"><button data-go="back">Back</button><button class="primary" data-go="next">Next: consistency tests</button></div>
- </section>
-
- <!-- 3 CONSISTENCY -->
- <section class="step" data-title="Consistency">
-  <div class="stephead"><div><h2>Is each station consistent over time?</h2><p>A moved gauge, a new instrument or a new observer can shift a record. These checks compare each station’s yearly values with a reference built from the other stations. They only point to possible breaks; nothing is changed.</p></div></div>
-  <div class="msg ok" id="consNote"></div>
-  <div class="panel" style="margin-bottom:16px"><div class="scroll"><table id="consT"></table></div><p class="hint">Pettitt and SNHT look for one sudden shift. p below 0.05 means a shift that large would rarely happen by chance. Check the station’s history before deciding it is an error: natural dry and wet spells can also cause breaks.</p></div>
-  <div class="grid2">
-   <div class="sheet"><div class="bar"><h4 id="dmTitle">Double mass curve</h4><div class="tools"><select id="dmSt" aria-label="Station"></select><button data-save="fDM" data-name="double mass curve">PNG</button><button data-save="fDM" data-name="double mass curve" data-svg="1">SVG</button></div></div>
-    <div class="legend"><span><i class="dot" style="background:#2b6f9e"></i>Cumulative yearly totals</span><span><i class="dash" style="border-color:#888"></i>Straight-line trend</span><span><i style="border-color:#c0392b"></i>Possible break</span></div><div class="fig" id="fDM"></div></div>
-   <div class="sheet"><div class="bar"><h4>Ratio to neighbours by year</h4><div class="tools"><button data-save="fRatio" data-name="ratio to neighbours">PNG</button></div></div>
-    <div class="legend"><span><i class="sq" style="background:#2b6f9e"></i>Station ÷ reference</span><span><i style="border-color:#c0392b"></i>Mean before and after the break</span></div><div class="fig" id="fRatio"></div></div>
-  </div>
-  <div class="stepnav"><button data-go="back">Back</button><button class="primary" data-go="next">Next: fill the gaps</button></div>
- </section>
-
- <!-- 4 FILL -->
- <section class="step" data-title="Fill gaps">
-  <div class="stephead"><div><h2>Fill the gaps</h2><p>Choose a method and the rules for what not to fill. Every filled value keeps a letter showing how it was filled.</p></div></div>
-  <div class="side">
-   <div class="panel">
-    <label for="method">Method</label>
-    <select id="method"><option value="auto">Automatic chain (recommended)</option><option value="reg">Regression with best neighbour</option><option value="nr">Normal ratio</option><option value="idw">Inverse distance weighting</option><option value="lin">Linear interpolation</option><option value="clim">Long-term average for that date</option></select>
-    <p class="hint" id="chainHint"></p>
-    <label for="maxLin">Longest gap for interpolation</label><input type="number" id="maxLin" min="0" step="1">
-    <label for="rMin">Lowest neighbour correlation <details class="tip"><summary>?</summary><span class="tipbox">A neighbour is used for regression only if its correlation with the station is at least this value.</span></details></label><input type="number" id="rMin" min="0" max="1" step="0.05">
-    <h4 style="margin-top:16px">Do not fill</h4>
-    <label for="maxGap">Gaps longer than (time steps, 0 = fill all)</label><input type="number" id="maxGap" min="0" step="1">
-    <label for="minYear">Years with less data than (%)</label><input type="number" id="minYear" min="0" max="100" step="5">
-    <button class="primary big" id="go" style="width:100%;margin-top:16px">Fill gaps</button>
-   </div>
-   <div class="stack">
-    <div class="tiles" id="tiles4"></div>
-    <div class="sheet"><div class="bar"><h4>Data available after filling</h4><div class="tools"><button data-save="fHeat2" data-name="data availability after">PNG</button><button data-save="fHeat2" data-name="data availability after" data-svg="1">SVG</button></div></div><div class="legend hmleg"></div><div class="fig sm" id="fHeat2"></div></div>
-    <div class="sheet"><div class="bar"><h4 id="sTitle">Station series</h4><div class="tools"><select id="stSel" aria-label="Station"></select><select id="yrSel" aria-label="Year"></select><button id="unzoom">Show all</button><button data-save="fSer" data-name="station series">PNG</button><button data-save="fSer" data-name="station series" data-svg="1">SVG</button></div></div>
-     <div class="legend"><span><i style="border-color:#2b6f9e"></i>Observed</span><span><i style="border-color:#e8731a"></i>Filled</span><span><i class="dot" style="background:#c0392b"></i>Removed value</span><span style="color:#666">Drag across the plot to zoom</span></div><div class="fig" id="fSer" style="cursor:crosshair;touch-action:pan-y"></div></div>
-   </div>
-  </div>
-  <div class="stepnav"><button data-go="back">Back</button><button class="primary" data-go="next" id="next4" disabled>Next: test the methods</button></div>
- </section>
-
- <!-- 5 TEST -->
- <section class="step" data-title="Test methods">
-  <div class="stephead"><div><h2>Which method is most accurate for your data?</h2><p>The test hides real values, as if they were missing, fills them with each method and compares the result with the truth. Use it to choose and justify a method.</p></div></div>
-  <div class="panel" style="margin-bottom:16px"><div class="row3" style="max-width:720px">
-   <div><label for="hidePct">Values hidden (%)</label><input type="number" id="hidePct" min="2" max="30" step="1"></div>
-   <div><label for="block">Gap length (time steps)</label><input type="number" id="block" min="1" max="90" step="1"></div>
-   <div><label for="seed">Random seed</label><input type="number" id="seed" min="1" step="1"></div></div>
-   <div class="btns"><button class="primary" id="evalB">Run the test</button><span class="status" id="evalMsg" style="margin:0"></span></div></div>
-  <div class="panel"><div class="scroll tall-scroll"><table id="evT"><tr><td class="l">No test run yet.</td></tr></table></div><p class="hint">The most accurate method for each station is marked. Linear interpolation is only tested when the gap length is no longer than the longest gap it may fill.</p></div>
-  <div class="stepnav"><button data-go="back">Back</button><button class="primary" data-go="next">Next: download</button></div>
- </section>
-
- <!-- 6 DOWNLOAD -->
- <section class="step" data-title="Download">
-  <div class="stephead"><div><h2>Download the results</h2><p>Clean data, a flag for every value, summaries and a methods paragraph for your report.</p></div></div>
-  <div class="grid3">
-   <div class="panel"><h4>Data</h4><div class="btns" style="flex-direction:column;align-items:stretch"><button id="sFill">Filled data</button><button id="sFlag">Flag for every value</button><button id="sMon">Monthly totals</button><button id="sAnn">Yearly totals</button></div></div>
-   <div class="panel"><h4>Reports</h4><div class="btns" style="flex-direction:column;align-items:stretch"><button id="sQC">Quality check report</button><button id="sRev">Reviewed flags list</button><button id="sCons">Consistency test results</button><button id="sEval">Method test results</button></div></div>
-   <div class="panel"><h4>Flag letters</h4><p class="hint" style="font-size:14px">O observed · S suspect but kept · L linear interpolation · R neighbour regression · N normal ratio · I inverse distance · C long-term average · M still missing. A leading X means the original value was removed by the checks.</p></div>
-  </div>
-  <div class="panel" style="margin-top:16px"><h4>Methods text</h4><textarea id="report" style="min-height:220px;font-size:15px;line-height:1.55"></textarea><div class="btns"><button class="primary" id="copyRep">Copy text</button><button id="saveRep">Download text</button><span class="status" id="repMsg" style="margin:0"></span></div></div>
-  <div class="stepnav"><button data-go="back">Back</button><button data-go="0">Start again</button></div>
- </section>
-</main>
-
-<footer class="site"><div class="wrap"><span>Hydro Gap Fill · MIT licence · Harshit Prakash Madival</span><span><a href="guide.html">Guide</a> · <a href="guide.html#cite">How to cite</a> · <a href="https://github.com/hpmadival/hydro-gap-fill">Source code</a></span></div></footer>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
-<script src="assets/common.js"></script>
-<script src="assets/app.js"></script>
+  </aside>
+  <main>
+    <div id="main"></div>
+    <footer class="footer">
+      Hydro Gap Fill, made by Harshit Prakash Madival. Free and open source (MIT licence).
+      Filled values are estimates: keep the flag column with your data, and say in your report how the gaps were filled.
+    </footer>
+  </main>
+  <div id="toast" class="toast hidden" role="status"></div>
 </body>
 </html>
