@@ -226,6 +226,25 @@
     });
     return table(['Use', 'Station', 'Values', 'Period', 'Latitude', 'Longitude', S.type === 'flow' ? 'Catchment area (km²)' : ''], rows, { textCols: [1, 3], cls: 'station-table', maxHeight: 420 });
   }
+  /* small pictures of the three layouts the app reads, so people can shape their file before loading it */
+  const LAYOUTS = {
+    wide: { name: 'Wide (recommended)', note: 'A date column, then one column for each station. Leave a cell blank when a value is missing. This is the file Streamflow Lab reads too.',
+      head: ['Date', 'Upper gauge', 'Main gauge', 'Lower gauge'], rows: [['2001-06-01', 12.4, 35.2, 61.0], ['2001-06-02', 15.1, '', 70.3], ['2001-06-03', 18.9, '', 82.6], ['2001-06-04', 16.2, 44.8, 77.1]] },
+    long: { name: 'Long (India-WRIS, CWC)', note: 'One row for each reading: station, date and value. Several readings on one day are averaged (added up for rainfall).',
+      head: ['Station', 'Date', 'Discharge (cumec)'], rows: [['Main gauge', '01-06-2001', 35.2], ['Main gauge', '02-06-2001', ''], ['Upper gauge', '01-06-2001', 12.4], ['Upper gauge', '02-06-2001', 15.1]] },
+    imd: { name: 'IMD day columns', note: 'Year, month, then one column for each day 1 to 31. Days that do not exist (30 February) are ignored.',
+      head: ['Station', 'Year', 'Month', '1', '2', '3', '…', '31'], rows: [['Station A', 2001, 6, 12.0, 0, 4.5, '…', ''], ['Station A', 2001, 7, 33.1, 18.2, 0, '…', 9.4]] },
+    loc: { name: 'Locations (optional)', note: 'Station names must match the data file. Area is used by the drainage area ratio method; latitude and longitude by inverse distance.',
+      head: ['Station', 'Latitude', 'Longitude', 'Area (km²)'], rows: [['Upper gauge', 14.12, 74.98, 420], ['Main gauge', 14.20, 74.62, 1480], ['Lower gauge', 14.27, 74.45, 2650]] }
+  };
+  function sampleLayouts() {
+    const one = k => { const L = LAYOUTS[k]; return `<div style="margin-bottom:22px"><h3 style="margin-top:6px">${L.name}</h3><p class="caption" style="margin:0 0 4px">${L.note}</p>${table(L.head.map(esc), L.rows.map(r => r.map(v => v === '' ? '<span class="caption">blank</span>' : esc(v))), { textCols: [0] })}<button class="btn secondary" data-tpl="${k}" style="font-size:13px;padding:4px 10px">Download as a template (CSV)</button></div>`; };
+    return `<p class="caption" style="margin-top:0">The app reads any of these layouts, as CSV or Excel. Dates can be 2001-06-01, 01-06-2001, 01-Jun-2001 or an Excel date. Title lines above the table are skipped. Monthly data work the same way, with one row for each month.</p>
+      <div class="grid2">${one('wide')}${one('long')}</div><div class="grid2">${one('imd')}${one('loc')}</div>`;
+  }
+  function wireTemplates(root) {
+    root.querySelectorAll('[data-tpl]').forEach(b => b.onclick = e => { e.preventDefault(); const L = LAYOUTS[b.dataset.tpl]; saveBlob(new Blob(['\uFEFF' + csvText([L.head.filter(h => h !== '…'), ...L.rows.map(r => r.filter((_, i) => L.head[i] !== '…'))])], { type: 'text/csv' }), `Hydro Gap Fill template - ${L.name.replace(/ \(.*\)/, '')}.csv`); });
+  }
   function renderLoad(root) {
     let html = `<h1>Load your data</h1>
       <p class="lead">Load the record you want to fill, and, if you can, records from nearby stations. Neighbours make the best fills: a gauge upstream or downstream for streamflow, or nearby rain gauges for rainfall. You can add several files; they are joined by date.</p>
@@ -242,6 +261,7 @@
         <label class="field"><span>Unit</span><input type="text" id="unit" value="${esc(S.unit)}" style="width:110px;min-width:0"></label>
         <label class="field"><span>Missing value codes</span><input type="text" id="codes" value="${esc(S.codes)}"></label>
       </div>
+      ${S.map ? about('How your file should look', sampleLayouts()) : `<h2>How your file should look</h2>${sampleLayouts()}`}
       <div class="drop" id="drop"><b>${S.map ? 'Add more files' : 'Drop your files here, or click to choose'}</b><p>CSV, TXT, XLSX or XLS. You can choose several files at once. Files are read inside your browser and never uploaded.</p>
       <input type="file" id="file" accept=".csv,.txt,.tsv,.dat,.xlsx,.xls,.xlsm,.ods" multiple hidden></div>
       <div class="btn-row ex-row"><span class="caption" style="margin:0">Or try an example (made-up data with planted errors):</span>
@@ -261,6 +281,7 @@
     drop.ondragleave = () => drop.classList.remove('over');
     drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files.length) handleFiles([...e.dataTransfer.files]); };
     input.onchange = () => input.files.length && handleFiles([...input.files]);
+    wireTemplates(root);
     root.querySelectorAll('[data-ex]').forEach(b => b.onclick = () => loadExample(b.dataset.ex));
     $('#type', root).onchange = e => { setType(e.target.value); if (S.map && e.target.value === 'flow') for (const k of S.map.keys()) if (rainLike(k)) S.exclude.add(k); go('load'); };
     $('#tstep', root).onchange = e => { S.tstep = e.target.value; if (S.map) toast('The new time step is used for the next file you load. Press “Start again” to re-read files already loaded.', 5000); };
